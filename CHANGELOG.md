@@ -1,3 +1,22 @@
+## [2.1.0](https://github.com/GMOD/range-cache-filehandle/compare/v2.0.0...v2.1.0) (2026-12-04)
+
+### Bug Fixes
+
+- A file whose size changes while open is refused rather than spliced from two copies ([923e6df](https://github.com/GMOD/range-cache-filehandle/commit/923e6df636b24dd22123e4f83fedc436ca673889))
+
+### Chores
+
+- Drop persisted checkout credentials and the publish job's cache ([e9bd5d6](https://github.com/GMOD/range-cache-filehandle/commit/e9bd5d661ff229a39707482dc6c31b598e6f7130))
+- Generic-filehandle2 2.7.0, which re-asks a stale If-Range past the cache and revalidates by default ([8eb7fe1](https://github.com/GMOD/range-cache-filehandle/commit/8eb7fe113809e5935c34fec30d026dc59abce685))
+
+### Documentation
+
+- Trusted publishing adds provenance without a --provenance flag ([80d1c5d](https://github.com/GMOD/range-cache-filehandle/commit/80d1c5df70f857fdb9aa39fad4a794d08b57ff00))
+
+### Other Changes
+
+- Bump deps, drop unused dev deps and stale ignores ([f09c30c](https://github.com/GMOD/range-cache-filehandle/commit/f09c30c5ba1fe6a20cf5825406abc0c94205a4a9))
+
 ## [2.0.0](https://github.com/GMOD/range-cache-filehandle/compare/v1.6.0...v2.0.0) (2026-10-18)
 
 ### Other Changes
