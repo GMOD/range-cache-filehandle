@@ -685,7 +685,9 @@ export async function probeSize(
  * The latest statement wins. For a file that has not changed every source
  * agrees, and for one rewritten in place the newest is the truth: a `stat` after
  * the rewrite has to lift a size an earlier short body recorded, or every read
- * past the old end returns empty for the life of the process.
+ * past the old end returns empty for the life of the process. A range response
+ * is the exception: one whose total contradicts a recorded size fails, since
+ * the bytes already read belong to the old file.
  *
  * The one door into the size cache besides {@link recordBound}, and so where
  * finiteness is checked. A non-finite size does not fail, it *poisons*:
@@ -796,6 +798,18 @@ function dispatch(
     owned: false,
     body: fetched.then(({ bytes, total, owned }) => {
       pending.owned = owned === true
+      // before the stale check: the forget below makes every other request in
+      // flight stale, and their bytes are as new as these
+      const known = getExactSize(file.key)
+      if (total !== undefined && known !== undefined && total !== known) {
+        forget(file)
+        if (files.get(file.key) === file) {
+          files.delete(file.key)
+        }
+        throw new Error(
+          `${file.key} changed on the server while it was open (${known} bytes when first read, ${total} bytes now), so bytes already read from it cannot be combined with new ones; reload the page, or call clearCacheFor on it, to read the new copy`,
+        )
+      }
       if (!pending.stale) {
         if (total !== undefined) {
           recordSize(file.key, total)
