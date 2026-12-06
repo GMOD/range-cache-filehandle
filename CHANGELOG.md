@@ -1,3 +1,9 @@
+## [2.1.1](https://github.com/GMOD/range-cache-filehandle/compare/v2.1.0...v2.1.1) (2026-12-06)
+
+### Bug Fixes
+
+- Remove abort listeners by reference so a GC cannot orphan them ([0b56910](https://github.com/GMOD/range-cache-filehandle/commit/0b56910f3bed3ca118b7ba8bed13d971d917f36c))
+
 ## [2.1.0](https://github.com/GMOD/range-cache-filehandle/compare/v2.0.0...v2.1.0) (2026-12-04)
 
 ### Bug Fixes
