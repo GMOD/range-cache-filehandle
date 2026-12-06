@@ -73,10 +73,15 @@ same at their own cache layers.
 
 ## Settling
 
-Once the request settles, it drops its signal set and aborts its `dispose`
-controller, which removes every listener from the readers' signals. Keeping the
-listeners would hold each reader's `AbortController` in memory after the request
-is over.
+Once the request settles, it removes every listener it put on its readers'
+signals and drops its signal set. Keeping the listeners would hold each reader's
+`AbortController` in memory after the request is over.
+
+Listeners are removed by reference, not through `addEventListener`'s
+`{ signal }` option. Node 22 keeps that option's removal hook weakly, one per
+target, so after a GC every such listener on a signal but the last can no longer
+be removed, and each one holds its request's bytes for as long as the signal
+lives. `@gmod/shared-read-cache` found and fixed the same leak.
 
 The request stores its body before it leaves the `pending` list, so a byte is
 never absent from both the cache and the list. A reader that joins in that

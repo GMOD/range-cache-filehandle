@@ -47,14 +47,12 @@ interface Extent extends Span {
  */
 interface Pending extends Span {
   body: Promise<Uint8Array<ArrayBuffer>>
-  /** signals of the readers still waiting on this request */
-  signals: Set<AbortSignal>
+  /** the readers still waiting on this request, each with its abort listener */
+  signals: Map<AbortSignal, () => void>
   /** true once a reader joins without a signal, which pins the request */
   pinned: boolean
   /** aborts when every reader has given up. what the request runs under */
   controller: AbortController
-  /** aborted to take this request's listeners back off its readers' signals */
-  dispose: AbortController
   settled: boolean
   /**
    * set by a clear that happened while this request was in flight. Its readers
@@ -788,10 +786,9 @@ function dispatch(
   const pending: Pending = {
     start,
     end,
-    signals: new Set(),
+    signals: new Map(),
     pinned: false,
     controller,
-    dispose: new AbortController(),
     settled: false,
     stale,
     readers: 0,
@@ -830,8 +827,12 @@ function dispatch(
   const settle = () => {
     pending.settled = true
     // nothing reads these once the request has settled, and holding them would
-    // pin each reader's AbortController behind this request
-    pending.dispose.abort()
+    // pin each reader's AbortController behind this request. Removed by
+    // reference: Node 22 holds a `{ signal }` option's removal hook weakly,
+    // one per target, so a GC orphans all but the last one on a signal
+    for (const [signal, onAbort] of pending.signals) {
+      signal.removeEventListener('abort', onAbort)
+    }
     pending.signals.clear()
     // runs after the insert above, so a byte is never absent from both the
     // cache and the pending list
@@ -865,16 +866,12 @@ function join(pending: Pending, signal: AbortSignal | undefined) {
     pending.pinned = true
   } else if (!pending.signals.has(signal)) {
     // guarded so one signal joining twice does not add two listeners
-    pending.signals.add(signal)
-    signal.addEventListener(
-      'abort',
-      () => {
-        pending.signals.delete(signal)
-        abortIfUnwanted(pending, signal.reason)
-      },
-      // `once` covers the abort firing; `dispose` covers it never firing
-      { once: true, signal: pending.dispose.signal },
-    )
+    const onAbort = () => {
+      pending.signals.delete(signal)
+      abortIfUnwanted(pending, signal.reason)
+    }
+    pending.signals.set(signal, onAbort)
+    signal.addEventListener('abort', onAbort, { once: true })
   }
 }
 
@@ -1211,20 +1208,16 @@ function waitAsCaller<T>(promise: Promise<T>, signal: AbortSignal | undefined) {
   if (!signal) {
     return promise
   }
-  const unsubscribe = new AbortController()
-  return Promise.race([
-    promise,
-    new Promise<never>((_resolve, reject) => {
-      signal.addEventListener(
-        'abort',
-        () => {
-          // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
-          reject(signal.reason)
-        },
-        { once: true, signal: unsubscribe.signal },
-      )
-    }),
-  ]).finally(() => {
-    unsubscribe.abort()
+  let reject: (reason: unknown) => void
+  const aborted = new Promise<never>((_resolve, rejectAborted) => {
+    reject = rejectAborted
+  })
+  const onAbort = () => {
+    reject(signal.reason)
+  }
+  // removed by reference, for the reason in dispatch's settle
+  signal.addEventListener('abort', onAbort, { once: true })
+  return Promise.race([promise, aborted]).finally(() => {
+    signal.removeEventListener('abort', onAbort)
   })
 }
