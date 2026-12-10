@@ -53,7 +53,6 @@ interface Pending extends Span {
   pinned: boolean
   /** aborts when every reader has given up. what the request runs under */
   controller: AbortController
-  settled: boolean
   /**
    * set by a clear that happened while this request was in flight. Its readers
    * still get their bytes — they asked before the clear and are entitled to
@@ -599,7 +598,7 @@ async function waitForSlot(pool: Pool, signal: AbortSignal | undefined) {
   return claimed
 }
 
-export async function limitConcurrency<T>(
+async function limitConcurrency<T>(
   key: string,
   fn: () => Promise<T>,
   signal?: AbortSignal,
@@ -789,7 +788,6 @@ function dispatch(
     signals: new Map(),
     pinned: false,
     controller,
-    settled: false,
     stale,
     readers: 0,
     owned: false,
@@ -825,7 +823,6 @@ function dispatch(
     }),
   }
   const settle = () => {
-    pending.settled = true
     // nothing reads these once the request has settled, and holding them would
     // pin each reader's AbortController behind this request. Removed by
     // reference: Node 22 holds a `{ signal }` option's removal hook weakly,
