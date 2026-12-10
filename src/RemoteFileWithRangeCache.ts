@@ -142,18 +142,22 @@ export class RemoteFileWithRangeCache extends RemoteFile {
     const declared =
       range?.start === undefined || range.end === undefined
         ? undefined
-        : range.end - range.start + 1
-    const bytes = await readBodyAtMost(res, declared ?? end - start + 1)
+        : {
+            start: range.start,
+            end: range.end,
+            length: range.end - range.start + 1,
+          }
+    const bytes = await readBodyAtMost(res, declared?.length ?? end - start + 1)
     if (bytes === undefined) {
       throw new Error(
         declared === undefined
           ? `${url} sent more than the ${end - start + 1} bytes requested for bytes ${start}-${end} with no Content-Range to say what they are (the body cannot be placed, so it is not trusted; a server ignoring the Range header or a caching proxy in front of the file is the usual cause)`
-          : `${url} sent more than the ${declared} bytes of the range ${range!.start}-${range!.end} it declared (the body runs past its own Content-Range, so neither the header nor the bytes can be trusted; a caching proxy in front of the file is the usual cause)`,
+          : `${url} sent more than the ${declared.length} bytes of the range ${declared.start}-${declared.end} it declared (the body runs past its own Content-Range, so neither the header nor the bytes can be trusted; a caching proxy in front of the file is the usual cause)`,
       )
     }
-    if (declared !== undefined && bytes.byteLength !== declared) {
+    if (declared !== undefined && bytes.byteLength !== declared.length) {
       throw new Error(
-        `${url} sent ${bytes.byteLength} bytes for bytes ${range!.start}-${range!.end}, which is ${declared} bytes (the body is truncated; left alone this is indistinguishable from the file ending here and would be cached as such)`,
+        `${url} sent ${bytes.byteLength} bytes for bytes ${declared.start}-${declared.end}, which is ${declared.length} bytes (the body is truncated; left alone this is indistinguishable from the file ending here and would be cached as such)`,
       )
     }
     return { bytes, total: range?.total, owned: true }

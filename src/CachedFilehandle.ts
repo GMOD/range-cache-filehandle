@@ -92,7 +92,9 @@ export class CachedFilehandle implements GenericFilehandle {
   readFile(
     options?: ReadFileOptions | ReadFileTextOptions,
   ): Promise<Uint8Array<ArrayBuffer> | string> {
-    return this.inner.readFile(options as ReadFileOptions)
+    return typeof options === 'string'
+      ? this.inner.readFile(options)
+      : this.inner.readFile(options)
   }
 
   // annotated rather than inferred: the `--module commonjs` pass cannot name

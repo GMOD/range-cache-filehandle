@@ -184,8 +184,7 @@ export function httpOrigin(url: string) {
 }
 
 function lockManager() {
-  return (globalThis as { navigator?: { locks?: LockManager } }).navigator
-    ?.locks
+  return typeof navigator === 'undefined' ? undefined : navigator.locks
 }
 
 function bodyLockName(origin: string) {
