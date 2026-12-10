@@ -12,8 +12,9 @@ import {
   clearCacheFor,
 } from '../src/index.ts'
 import { assertReadArgs, parseContentRange } from '../src/util.ts'
+import { fakeReadFile } from './fakeFilehandle.ts'
 
-import type { GenericFilehandle } from 'generic-filehandle2'
+import type { Fetcher } from 'generic-filehandle2'
 
 const BLOCK = 256 * 1024
 const FILE_SIZE = 2 * 1024 * 1024
@@ -61,9 +62,9 @@ function goodServer(log?: { start: number; end: number }[]) {
   }
 }
 
-function makeFile(url: string, fetchImpl: unknown) {
+function makeFile(url: string, fetchImpl: Fetcher) {
   return new RemoteFileWithRangeCache(url, {
-    fetch: fetchImpl as typeof globalThis.fetch,
+    fetch: fetchImpl,
   })
 }
 
@@ -89,9 +90,9 @@ describe('a response that is not the range it claims to be', () => {
 
   test('and leaves nothing behind, so a recovered server serves the read', async () => {
     let truncate = true
-    const flaky = async (url: unknown, init?: RequestInit) => {
+    const flaky = async (url: RequestInfo, init?: RequestInit) => {
       if (!truncate) {
-        return goodServer()(url as string, init)
+        return goodServer()(url, init)
       }
       const { start, end } = requestedRange(init)
       return new Response(fileData.slice(start, start + 1000), {
@@ -167,9 +168,9 @@ describe('a response that is not the range it claims to be', () => {
     // the total is as wrong as the body; recording it before the check let it
     // clamp every later read, and stat(), for the life of the process
     let bad = true
-    const wrongTotal = async (url: unknown, init?: RequestInit) => {
+    const wrongTotal = async (url: RequestInfo, init?: RequestInit) => {
       if (!bad) {
-        return goodServer()(url as string, init)
+        return goodServer()(url, init)
       }
       const { start } = requestedRange(init)
       return new Response(fileData.slice(start, start + 10), {
@@ -266,12 +267,19 @@ describe('a response that is not the range it claims to be', () => {
   test('a Response-like with no body stream is read through arrayBuffer', async () => {
     // a custom fetch may hand back an object with no `body`; read as a stream,
     // it came back empty and fixed the file's size at 0
-    const responseLike = async () => ({
-      status: 206,
-      ok: true,
-      headers: new Headers({ 'content-range': 'bytes 0-0/100' }),
-      arrayBuffer: async () => fileData.slice(0, 1).buffer,
-    })
+    class BodylessResponse extends Response {
+      override get body() {
+        return null
+      }
+      override async arrayBuffer() {
+        return fileData.slice(0, 1).buffer
+      }
+    }
+    const responseLike = async () =>
+      new BodylessResponse(null, {
+        status: 206,
+        headers: { 'content-range': 'bytes 0-0/100' },
+      })
     const file = makeFile(nextUrl(), responseLike)
     expect(await file.stat()).toEqual({ size: 100 })
   })
@@ -428,14 +436,14 @@ describe('a 416 reports where the file ends', () => {
 
   test('a 416 whose own size says the range exists is an error, not an EOF', async () => {
     let calls = 0
-    const contradictory = async (url: unknown, init?: RequestInit) => {
+    const contradictory = async (url: RequestInfo, init?: RequestInit) => {
       calls++
       return calls === 1
         ? new Response('', {
             status: 416,
             headers: { 'content-range': `bytes */${FILE_SIZE}` },
           })
-        : goodServer()(url as string, init)
+        : goodServer()(url, init)
     }
     const url = nextUrl()
     const file = makeFile(url, contradictory)
@@ -486,7 +494,7 @@ describe('concurrency is scoped per origin', () => {
     // behind a wedged origin a queued read waited forever and ignored its
     // caller entirely
     const origin = `https://q${urlCounter++}.example.com`
-    const silent = (async () => new Promise<Response>(() => {})) as unknown
+    const silent = async () => new Promise<Response>(() => {})
     const wedge = []
     for (let i = 0; i < MAX_CONCURRENT; i++) {
       wedge.push(
@@ -513,10 +521,10 @@ describe('concurrency is scoped per origin', () => {
     const gate = new Promise<void>(resolve => {
       release = resolve
     })
-    const held = (async (url: unknown, init?: RequestInit) => {
+    const held = async (url: RequestInfo, init?: RequestInit) => {
       await gate
-      return goodServer()(url as string, init)
-    }) as unknown
+      return goodServer()(url, init)
+    }
 
     const first = []
     for (let i = 0; i < MAX_CONCURRENT; i++) {
@@ -642,11 +650,11 @@ describe('stat is shared between callers that ask at once', () => {
 
   test('a failed stat is not remembered as in flight', async () => {
     let fail = true
-    const flaky = async (url: unknown, init?: RequestInit) => {
+    const flaky = async (url: RequestInfo, init?: RequestInit) => {
       if (fail) {
         return new Response('', { status: 500 })
       }
-      return goodServer()(url as string, init)
+      return goodServer()(url, init)
     }
     const url = nextUrl()
     const file = makeFile(url, flaky)
@@ -906,10 +914,10 @@ describe('the size cache is bounded', () => {
         reads.push(position)
         return new Uint8Array(length)
       },
-      readFile: async () => new Uint8Array(0),
+      readFile: fakeReadFile(),
       stat: async () => ({ size }),
       close: async () => {},
-    } as unknown as GenericFilehandle
+    }
   }
 
   test('a rotating key evicts the oldest, and the evicted one loses its clamp', async () => {
@@ -1276,10 +1284,10 @@ describe('a file rewritten larger', () => {
     const inner = {
       read: async (length: number, position: number) =>
         fileData.slice(position, Math.min(position + length, size)),
-      readFile: async () => fileData.slice(0, size),
+      readFile: fakeReadFile(fileData.slice(0, size)),
       stat: async () => ({ size, mtimeMs: size }),
       close: async () => {},
-    } as unknown as GenericFilehandle
+    }
     const before = new CachedFilehandle(inner, 'file:///grows.bin')
     expect(await before.read(1000, 199_500)).toHaveLength(500)
     size = 400_000

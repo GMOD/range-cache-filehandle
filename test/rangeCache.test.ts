@@ -209,10 +209,10 @@ describe('RemoteFileWithRangeCache', () => {
       init?: RequestInit,
     ) => {
       const range = new Headers(init?.headers).get('range')!
-      const [start, end] = /bytes=(\d+)-(\d+)/
+      const [start = 0, end = 0] = /bytes=(\d+)-(\d+)/
         .exec(range)!
-        .slice(1)
-        .map(Number) as [number, number]
+        .slice(1, 3)
+        .map(Number)
       const last = Math.min(end, bigFileSize - 1)
       return new Response(new Uint8Array(last - start + 1), {
         status: 206,
@@ -1020,13 +1020,15 @@ describe('RemoteFileWithRangeCache response deadline', () => {
       init?: RequestInit,
     ) => {
       calls.push(new Headers(init?.headers).get('range')!)
-      return new Promise<Response>((_resolve, reject) => {
+      await new Promise<void>(resolve => {
         init?.signal?.addEventListener('abort', () => {
-          // what a real fetch does: reject with the signal's reason, so
-          // whichever of the caller and the deadline aborted says so
-          reject(init.signal!.reason as Error)
+          resolve()
         })
       })
+      // what a real fetch does: reject with the signal's reason, so
+      // whichever of the caller and the deadline aborted says so
+      init?.signal?.throwIfAborted()
+      return new Response()
     }
     return { calls, mockFetch }
   }
@@ -1065,18 +1067,19 @@ describe('RemoteFileWithRangeCache response deadline', () => {
     const body = new Promise<void>(resolve => {
       releaseBody = resolve
     })
-    // duck-typed rather than a real Response: the point is a body that arrives
-    // long after the headers did, which a fully-buffered Response cannot model
-    const slowBodyFetch = async () => ({
-      status: 206,
-      ok: true,
-      headers: new Headers(),
-      arrayBuffer: async () => {
-        await body
-        return slice(0, MIN_REQUEST - 1).buffer
-      },
-    })
-    const file = makeFile(slowBodyFetch as unknown as typeof globalThis.fetch)
+    // a body that arrives long after the headers did
+    const slowBodyFetch = async () =>
+      new Response(
+        new ReadableStream({
+          async start(controller) {
+            await body
+            controller.enqueue(slice(0, MIN_REQUEST - 1))
+            controller.close()
+          },
+        }),
+        { status: 206 },
+      )
+    const file = makeFile(slowBodyFetch)
 
     const read = fetchRange(file, 0, 99)
     await flush()
@@ -1165,7 +1168,9 @@ describe('RemoteFileWithRangeCache network-level failures', () => {
       () => undefined,
       (e: unknown) => e,
     )
-    expect(`${(error as Error).cause}`).toMatch(/Load failed/)
+    expect(`${error instanceof Error ? error.cause : undefined}`).toMatch(
+      /Load failed/,
+    )
   })
 
   test('an offline browser is told so instead of being told about CORS', async () => {
@@ -1184,8 +1189,7 @@ describe('RemoteFileWithRangeCache network-level failures', () => {
       expect(error).toMatch(/no network connection/)
       expect(error).not.toMatch(/Access-Control-Allow-Origin/)
     } finally {
-      // @ts-expect-error removing the shadow uncovers the environment's own
-      delete navigator.onLine
+      Reflect.deleteProperty(navigator, 'onLine')
     }
   })
 
@@ -1327,10 +1331,10 @@ describe('RemoteFileWithRangeCache idle sweep', () => {
       init?: RequestInit,
     ) => {
       const range = new Headers(init?.headers).get('range')!
-      const [start, end] = /bytes=(\d+)-(\d+)/
+      const [start = 0, end = 0] = /bytes=(\d+)-(\d+)/
         .exec(range)!
-        .slice(1)
-        .map(Number) as [number, number]
+        .slice(1, 3)
+        .map(Number)
       calls.push(start)
       // hold the gap open so the sweep lands while it is in flight
       if (start > 0) {
@@ -1384,11 +1388,13 @@ describe('the response deadline covers whole-file reads too', () => {
       init?: RequestInit,
     ) => {
       seenRange.push(new Headers(init?.headers).get('range'))
-      return new Promise<Response>((_resolve, reject) => {
+      await new Promise<void>(resolve => {
         init?.signal?.addEventListener('abort', () => {
-          reject(init.signal!.reason as Error)
+          resolve()
         })
       })
+      init?.signal?.throwIfAborted()
+      return new Response()
     }
     return { seenRange, mockFetch }
   }
@@ -1421,18 +1427,18 @@ describe('the response deadline covers whole-file reads too', () => {
     const body = new Promise<void>(resolve => {
       releaseBody = resolve
     })
-    const slowBodyFetch = async () => ({
-      status: 200,
-      ok: true,
-      headers: new Headers(),
-      bytes: async () => {
-        await body
-        return slice(0, 99)
-      },
-    })
-    const read = makeFile(
-      slowBodyFetch as unknown as typeof globalThis.fetch,
-    ).readFile()
+    const slowBodyFetch = async () =>
+      new Response(
+        new ReadableStream({
+          async start(controller) {
+            await body
+            controller.enqueue(slice(0, 99))
+            controller.close()
+          },
+        }),
+        { status: 200 },
+      )
+    const read = makeFile(slowBodyFetch).readFile()
     await flush()
     expect(vi.getTimerCount()).toBe(0)
 

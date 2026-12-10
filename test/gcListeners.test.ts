@@ -3,6 +3,7 @@ import { getEventListeners } from 'node:events'
 import { expect, test } from 'vitest'
 
 import { CachedFilehandle } from '../src/index.ts'
+import { fakeReadFile } from './fakeFilehandle.ts'
 
 import type { GenericFilehandle } from 'generic-filehandle2'
 
@@ -24,7 +25,7 @@ test('a GC mid-read does not orphan a listener on the reader signal', async () =
           resolve(data.slice(position, position + length))
         })
       }),
-    readFile: (() => Promise.resolve(data)) as never,
+    readFile: fakeReadFile(data),
     stat: () => Promise.resolve({ size: SIZE }),
     close: () => Promise.resolve(),
   }

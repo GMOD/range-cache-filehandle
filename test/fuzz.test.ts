@@ -9,6 +9,7 @@ import {
   clearCache,
   setCacheLimit,
 } from '../src/index.ts'
+import { fakeReadFile } from './fakeFilehandle.ts'
 
 import type { GenericFilehandle } from 'generic-filehandle2'
 
@@ -40,13 +41,13 @@ function slowSource(int: (lo: number, hi: number) => number) {
   const inner: GenericFilehandle = {
     async read(length, position, opts = {}) {
       const { signal } = opts
-      await new Promise<void>((resolve, reject) => {
+      await new Promise<void>(resolve => {
         const timer = setTimeout(resolve, int(0, 6))
         signal?.addEventListener(
           'abort',
           () => {
             clearTimeout(timer)
-            reject(signal.reason as Error)
+            resolve()
           },
           { once: true },
         )
@@ -56,7 +57,7 @@ function slowSource(int: (lo: number, hi: number) => number) {
       fetched.push({ start: position, end: Math.max(position, end) })
       return data.slice(Math.min(position, SIZE), end)
     },
-    readFile: (() => Promise.resolve(data)) as never,
+    readFile: fakeReadFile(data),
     stat: () => Promise.resolve({ size: SIZE }),
     close: () => Promise.resolve(),
   }

@@ -7,6 +7,7 @@ import {
   clearCache,
 } from '../src/index.ts'
 import { expectBytes } from './expectBytes.ts'
+import { fakeReadFile } from './fakeFilehandle.ts'
 
 import type { GenericFilehandle } from 'generic-filehandle2'
 
@@ -141,10 +142,7 @@ function fakeInner() {
       const end = Math.min(position + length, FILE_SIZE)
       return Promise.resolve(fileData.slice(position, end))
     },
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    readFile(): any {
-      return Promise.resolve(fileData)
-    },
+    readFile: fakeReadFile(fileData),
     stat() {
       return Promise.resolve({ size: FILE_SIZE })
     },
@@ -249,7 +247,7 @@ describe('source', () => {
   test('is undefined when the wrapped handle has no address', () => {
     const blobLike: GenericFilehandle = {
       read: () => Promise.resolve(new Uint8Array(0)),
-      readFile: (() => Promise.resolve(new Uint8Array(0))) as never,
+      readFile: fakeReadFile(),
       stat: () => Promise.resolve({ size: 0 }),
       close: () => Promise.resolve(),
     }

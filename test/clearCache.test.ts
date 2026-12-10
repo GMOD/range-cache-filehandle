@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from 'vitest'
 
 import { CachedFilehandle, MAX_CONCURRENT, clearCache } from '../src/index.ts'
+import { fakeReadFile } from './fakeFilehandle.ts'
 
 import type { GenericFilehandle } from 'generic-filehandle2'
 
@@ -26,7 +27,7 @@ test('clearCache keeps the concurrency cap on reads queued before it', async () 
         })
       })
     },
-    readFile: (() => Promise.resolve(new Uint8Array(0))) as never,
+    readFile: fakeReadFile(),
     stat: () => Promise.resolve({ size: READS * CHUNK }),
     close: () => Promise.resolve(),
   }

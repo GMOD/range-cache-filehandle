@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from 'vitest'
 
 import { hasSize } from '../src/extentCache.ts'
 import { CachedFilehandle, clearCache, clearCacheFor } from '../src/index.ts'
+import { fakeReadFile } from './fakeFilehandle.ts'
 
 import type { GenericFilehandle } from 'generic-filehandle2'
 
@@ -30,7 +31,7 @@ describe('a local file rewritten in place', () => {
     const inner: GenericFilehandle = {
       read: (length: number, position: number) =>
         Promise.resolve(data.slice(position, position + length)),
-      readFile: (() => Promise.resolve(data)) as never,
+      readFile: fakeReadFile(data),
       stat: () => {
         stats++
         return Promise.resolve({ size: data.length })

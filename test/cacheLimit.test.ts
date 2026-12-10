@@ -12,6 +12,7 @@ import {
   setCacheLimit,
   sweepIdleCache,
 } from '../src/index.ts'
+import { fakeReadFile } from './fakeFilehandle.ts'
 
 import type { GenericFilehandle } from 'generic-filehandle2'
 
@@ -33,7 +34,7 @@ function open(key: string, size = 8 * BLOCK) {
         new Uint8Array(Math.max(0, Math.min(length, size - position))),
       )
     },
-    readFile: (() => Promise.resolve(new Uint8Array(0))) as never,
+    readFile: fakeReadFile(),
     stat: () => Promise.resolve({ size }),
     close: () => Promise.resolve(),
   }
@@ -142,7 +143,7 @@ test('a fresh module holds CACHE_LIMIT bytes', async () => {
           fetched.push(position)
           return Promise.resolve(new Uint8Array(length))
         },
-        readFile: (() => Promise.resolve(new Uint8Array(0))) as never,
+        readFile: fakeReadFile(),
         stat: () => Promise.resolve({ size: 2 * CACHE_LIMIT }),
         close: () => Promise.resolve(),
       },
@@ -161,11 +162,8 @@ test('a fresh module holds CACHE_LIMIT bytes', async () => {
   fresh.clearCache()
 })
 
-test.each([-1, NaN, '1024' as unknown as number])(
-  'rejects a limit of %s',
-  limit => {
-    expect(() => {
-      setCacheLimit(limit)
-    }).toThrow(RangeError)
-  },
-)
+test.each([-1, NaN, '1024'])('rejects a limit of %s', limit => {
+  expect(() => {
+    Reflect.apply(setCacheLimit, undefined, [limit])
+  }).toThrow(RangeError)
+})

@@ -9,6 +9,7 @@ import {
 } from '../src/errors.ts'
 import { CachedFilehandle, clearCache } from '../src/index.ts'
 import { parseByteRange, unrefIfPossible } from '../src/util.ts'
+import { fakeReadFile } from './fakeFilehandle.ts'
 
 import type { FilehandleOptions, GenericFilehandle } from 'generic-filehandle2'
 
@@ -203,16 +204,14 @@ describe('CachedFilehandle over an arbitrary filehandle', () => {
         })
         return bytes.slice(position, position + length)
       },
-      async readFile() {
-        return bytes
-      },
+      readFile: fakeReadFile(bytes),
       async stat() {
         return { size }
       },
       async close() {
         closed = true
       },
-    } as unknown as GenericFilehandle
+    }
     return {
       inner,
       reads,
@@ -263,10 +262,10 @@ describe('CachedFilehandle over an arbitrary filehandle', () => {
         seen.push(opts)
         return new Uint8Array(length)
       },
-      readFile: async () => new Uint8Array(0),
+      readFile: fakeReadFile(),
       stat: async () => ({ size: 4096 }),
       close: async () => {},
-    } as unknown as GenericFilehandle
+    }
     await new CachedFilehandle(inner, 'opts').read(10, 0, {
       headers: { authorization: 'Bearer token' },
       overrides: { credentials: 'include' },

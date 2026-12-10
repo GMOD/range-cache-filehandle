@@ -3,6 +3,7 @@ import { getEventListeners } from 'node:events'
 import { afterEach, describe, expect, test } from 'vitest'
 
 import { CachedFilehandle, clearCache } from '../src/index.ts'
+import { fakeReadFile } from './fakeFilehandle.ts'
 
 import type { FilehandleOptions, GenericFilehandle } from 'generic-filehandle2'
 
@@ -34,7 +35,7 @@ function heldInner() {
         })
       })
     },
-    readFile: (() => Promise.resolve(fileData)) as never,
+    readFile: fakeReadFile(fileData),
     stat: () => Promise.resolve({ size: FILE_SIZE }),
     close: () => Promise.resolve(),
   }
@@ -90,7 +91,7 @@ describe('a reader that gives up on a shared run', () => {
     })
     await tick()
     expect(readB.state).toBe('resolved')
-    expect([...(readB.value as Uint8Array)]).toEqual([
+    expect(readB.value instanceof Uint8Array ? [...readB.value] : []).toEqual([
       ...fileData.slice(0, 100),
     ])
     expect(reads()).toBe(1)

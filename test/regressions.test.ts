@@ -5,33 +5,32 @@ import {
   RemoteFileWithRangeCache,
   clearCache,
 } from '../src/index.ts'
+import { fakeReadFile } from './fakeFilehandle.ts'
 
-import type { GenericFilehandle } from 'generic-filehandle2'
+import type { FilehandleOptions, GenericFilehandle } from 'generic-filehandle2'
 
 afterEach(() => {
   clearCache()
 })
 
 function slow(fill = 1) {
-  return {
-    async read(
-      length: number,
-      _p: number,
-      opts: { signal?: AbortSignal } = {},
-    ) {
-      await new Promise((resolve, reject) => {
+  const inner: GenericFilehandle = {
+    async read(length: number, _p: number, opts: FilehandleOptions = {}) {
+      await new Promise(resolve => {
         const timer = setTimeout(resolve, 5)
         opts.signal?.addEventListener('abort', () => {
           clearTimeout(timer)
-          reject(opts.signal!.reason as Error)
+          resolve(undefined)
         })
       })
+      opts.signal?.throwIfAborted()
       return new Uint8Array(length).fill(fill)
     },
-    readFile: async () => new Uint8Array(),
+    readFile: fakeReadFile(),
     stat: async () => ({ size: 1e9 }),
     close: async () => {},
-  } as unknown as GenericFilehandle
+  }
+  return inner
 }
 
 test('a read aborted in its own turn does not cancel the others of that turn', async () => {
@@ -49,12 +48,12 @@ test('a read aborted in its own turn does not cancel the others of that turn', a
 
 test('a caller mutating its result does not change the cache', async () => {
   // a node Buffer's `slice` is a view, so a piece cut with it aliases the body
-  const inner = {
+  const inner: GenericFilehandle = {
     read: async (length: number) => Buffer.alloc(length, 7),
-    readFile: async () => new Uint8Array(),
+    readFile: fakeReadFile(),
     stat: async () => ({ size: 1e6 }),
     close: async () => {},
-  } as unknown as GenericFilehandle
+  }
   const file = new CachedFilehandle(inner, 'regress://buffer')
   ;(await file.read(65_536, 0)).fill(0)
   expect([...(await file.read(4, 0))]).toEqual([7, 7, 7, 7])

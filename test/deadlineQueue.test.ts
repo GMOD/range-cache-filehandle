@@ -370,11 +370,13 @@ describe('range and whole-file bodies count while they stream', () => {
           headers: { 'content-range': 'bytes 0-3/4' },
         })
       }
-      return new Promise<Response>((_resolve, reject) => {
+      await new Promise<void>(resolve => {
         init?.signal?.addEventListener('abort', () => {
-          reject(init.signal!.reason as Error)
+          resolve()
         })
       })
+      init?.signal?.throwIfAborted()
+      return new Response()
     }
     const streaming = bodies.map((_, i) =>
       new RemoteFileWithRangeCache(`${host}/${i}.bin`, {
