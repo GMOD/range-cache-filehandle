@@ -1,3 +1,11 @@
+## [2.1.2](https://github.com/GMOD/range-cache-filehandle/compare/v2.1.1...v2.1.2) (2026-12-10)
+
+### Refactoring
+
+- Narrow instead of casting in readFile, lockManager and readRange ([cd44584](https://github.com/GMOD/range-cache-filehandle/commit/cd445842b7d40470469b005c0cd0df452d13362a))
+- Drop the write-only Pending.settled and the unused limitConcurrency export ([0790c59](https://github.com/GMOD/range-cache-filehandle/commit/0790c59d3e004047bb0e4df407d18db28a923a9b))
+- Test fakes implement GenericFilehandle and Fetcher instead of being cast to them ([1800658](https://github.com/GMOD/range-cache-filehandle/commit/18006582c99710f87c733a53cea73581a4f07d78))
+
 ## [2.1.1](https://github.com/GMOD/range-cache-filehandle/compare/v2.1.0...v2.1.1) (2026-12-06)
 
 ### Bug Fixes
