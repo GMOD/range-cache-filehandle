@@ -70,3 +70,20 @@ test('a cached handle cannot wrap one caching under the same key', () => {
   ).toThrow(/same key/)
   expect(() => new CachedFilehandle(inner, 'regress://other')).not.toThrow()
 })
+
+test('a cached handle cannot reuse a cache key deeper in its wrapper chain', () => {
+  const inner = new CachedFilehandle(slow(), 'regress://inner')
+  const middle = new CachedFilehandle(inner, 'regress://middle')
+
+  expect(() => new CachedFilehandle(middle, 'regress://inner')).toThrow(
+    /same key/,
+  )
+})
+
+test('nested cached handles with distinct keys can still read', async () => {
+  const inner = new CachedFilehandle(slow(7), 'regress://inner')
+  const middle = new CachedFilehandle(inner, 'regress://middle')
+  const outer = new CachedFilehandle(middle, 'regress://outer')
+
+  expect([...(await outer.read(4, 0))]).toEqual([7, 7, 7, 7])
+})

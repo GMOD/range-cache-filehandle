@@ -43,11 +43,15 @@ export class CachedFilehandle implements GenericFilehandle {
   }
 
   constructor(inner: GenericFilehandle, key: string) {
-    // the inner read would plan against the request the outer one is waiting
-    // on it to answer, and wait on itself
+    // A repeated key anywhere in the wrapper chain would make the innermost
+    // read wait on the request that the outer one needs it to answer.
+    let wrapped = inner
+    while (wrapped instanceof CachedFilehandle && wrapped.key !== key) {
+      wrapped = wrapped.inner
+    }
     if (
-      (inner instanceof CachedFilehandle && inner.key === key) ||
-      (inner instanceof RemoteFileWithRangeCache && inner.source === key)
+      (wrapped instanceof CachedFilehandle && wrapped.key === key) ||
+      (wrapped instanceof RemoteFileWithRangeCache && wrapped.source === key)
     ) {
       throw new TypeError(
         `CachedFilehandle cannot wrap a handle that caches under the same key, ${key}`,
