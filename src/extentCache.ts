@@ -1261,6 +1261,7 @@ export async function getCachedRange(
   // A clear that comes while this read waits may mean the file was replaced.
   // What the read holds by then, the end it was clamped to included, is of the
   // old copy, and must not be joined to bytes of the new one.
+  const before = clears
   const startAgain = () =>
     getCachedRange(key, start, length, signal, doFetch, poolKeyOf)
   let plan = planNow(file, start, end, signal)
@@ -1293,7 +1294,10 @@ export async function getCachedRange(
   if (!plan.deferred || head.length < plan.end - start) {
     return head
   }
-  if (file.retired) {
+  // Counted rather than asked of `file`, which is released, and so missed by a
+  // clear, once nothing of it is cached or in flight. A clear of another file
+  // only costs a second look at the cache.
+  if (clears !== before) {
     return startAgain()
   }
   const tail = await getCachedRange(
@@ -1304,6 +1308,10 @@ export async function getCachedRange(
     doFetch,
     poolKeyOf,
   )
+  // the tail starts itself again on the new copy, which leaves this head behind
+  if (clears !== before) {
+    return startAgain()
+  }
   const result = new Uint8Array(head.length + tail.length)
   result.set(head)
   result.set(tail, head.length)

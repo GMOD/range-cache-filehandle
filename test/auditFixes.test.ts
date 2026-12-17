@@ -4,12 +4,14 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { getSize, recordSize } from '../src/extentCache.ts'
 import {
+  CACHE_LIMIT,
   CachedFilehandle,
   MAX_CONCURRENT,
   RESPONSE_TIMEOUT_MS,
   RemoteFileWithRangeCache,
   clearCache,
   clearCacheFor,
+  setCacheLimit,
 } from '../src/index.ts'
 import { fakeReadFile } from './fakeFilehandle.ts'
 
@@ -17,6 +19,7 @@ import type { GenericFilehandle } from 'generic-filehandle2'
 
 afterEach(() => {
   clearCache()
+  setCacheLimit(CACHE_LIMIT)
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
@@ -166,6 +169,50 @@ describe('a clear while the file is being replaced', () => {
     expect(await a).toEqual(new Uint8Array(100_000).fill(1))
     expect(await b).toEqual(new Uint8Array(100_000).fill(2))
   })
+
+  test.each([
+    ['', Infinity],
+    [' with nothing cached', 0],
+  ])(
+    'a read whose tail is in flight starts again whole%s',
+    async (_name, cacheLimit) => {
+      setCacheLimit(cacheLimit)
+      const url = 'https://replaced.example.com/e'
+      const gates = [gate(), gate()]
+      const sent: number[] = []
+      let version = 1
+      const fetch = async (_url: unknown, init?: RequestInit) => {
+        const [start = 0, end = 0] =
+          /bytes=(\d+)-(\d+)/
+            .exec(new Headers(init?.headers).get('range') ?? '')
+            ?.slice(1)
+            .map(Number) ?? []
+        sent.push(start)
+        await gates[sent.length - 1]?.opened
+        // served from whichever copy is there once the gate opens
+        return new Response(new Uint8Array(end - start + 1).fill(version), {
+          status: 206,
+          headers: {
+            'content-range': `bytes ${start}-${end}/${version * 1_000_000}`,
+          },
+        })
+      }
+      const file = new RemoteFileWithRangeCache(url, { fetch })
+      const first = file.read(100_000, 0)
+      await wait(2)
+      const read = file.read(150_000, 50_000)
+      await wait(2)
+      gates[0]!.open()
+      await first
+      await wait(2)
+      expect(sent).toEqual([0, 100_000])
+
+      version = 2
+      clearCacheFor(url)
+      gates[1]!.open()
+      expect(await read).toEqual(new Uint8Array(150_000).fill(2))
+    },
+  )
 
   test.each([
     ['in the same tick', 0],

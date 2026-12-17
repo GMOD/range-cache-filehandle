@@ -120,7 +120,8 @@ anything from it:
   capping how much of a range it serves would otherwise pass for an early EOF.
 - The body is as long as the header declares, or, with no readable header, no
   longer than the request. A body shorter than its request is the end of the
-  file, so a truncated one would otherwise be cached as one.
+  file, so a truncated one would otherwise be cached as one. Where the file's
+  size is already known, a body that stops short of it fails the read instead.
 
 The length check also caps memory, because the cache reads a body only as far as
 the header declared, or as far as the request with no header. If a proxy answers
