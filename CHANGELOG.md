@@ -1,3 +1,13 @@
+## [2.1.3](https://github.com/GMOD/range-cache-filehandle/compare/v2.1.2...v2.1.3) (2026-12-17)
+
+### Bug Fixes
+
+- Hangs under nested cached handles, and reads crossing a clear ([b90179a](https://github.com/GMOD/range-cache-filehandle/commit/b90179ae405442098a8831bf25aa5531f40da3ae))
+- Start a read again when a clear and a replaced file cross it ([0ea3d50](https://github.com/GMOD/range-cache-filehandle/commit/0ea3d50ff9afe645ecc81c4fb48499bb239dfc09))
+- Free the slot of a custom fetch that never settles ([ceb446c](https://github.com/GMOD/range-cache-filehandle/commit/ceb446cd88ae649bd963ccdf76dffce826f28094))
+- Fail an answer that stops short of a known size ([d53057d](https://github.com/GMOD/range-cache-filehandle/commit/d53057d59a090405ebac5f5ac4f6fc9fc20215f6))
+- Start a read again when a clear crosses its tail request ([b864590](https://github.com/GMOD/range-cache-filehandle/commit/b864590f587ebacf0995a376f9e6abeb6ad07fd8))
+
 ## [2.1.2](https://github.com/GMOD/range-cache-filehandle/compare/v2.1.1...v2.1.2) (2026-12-10)
 
 ### Refactoring
