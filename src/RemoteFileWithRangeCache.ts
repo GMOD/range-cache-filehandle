@@ -52,11 +52,12 @@ export class RemoteFileWithRangeCache extends RemoteFile {
   async stat() {
     // Bypasses the cache, where a cached extent would answer without the
     // Content-Range that carries the size
-    const { signal, ...init } = this.buildRequest({})
+    const init = this.buildRequest({})
     const size = await probeSize(
       this.url,
-      signal ?? undefined,
-      async () => (await this.fetchRange(this.url, 0, 0, init)).total,
+      init.signal ?? undefined,
+      async signal =>
+        (await this.fetchRange(this.url, 0, 0, { ...init, signal })).total,
     )
     if (size === undefined) {
       // No Content-Range carrying a length came back. Throw rather than

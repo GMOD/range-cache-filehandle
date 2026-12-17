@@ -42,11 +42,10 @@ interface Extent extends Span {
 }
 
 /**
- * One range request in flight, with the reference count that decides when it
- * is cancelled: only once every reader waiting on it has given up.
+ * The reference count that decides when a shared request is cancelled: only
+ * once every reader waiting on it has given up.
  */
-interface Pending extends Span {
-  body: Promise<Uint8Array<ArrayBuffer>>
+interface Shared {
   /** the readers still waiting on this request, each with its abort listener */
   signals: Map<AbortSignal, () => void>
   /** true once a reader joins without a signal, which pins the request */
@@ -55,6 +54,16 @@ interface Pending extends Span {
   controller: AbortController
   /** how many reads joined it, over its whole life */
   readers: number
+}
+
+/** one range request in flight */
+interface Pending extends Span, Shared {
+  body: Promise<Uint8Array<ArrayBuffer>>
+  /**
+   * set when the body lands of another size of file than the one a clear
+   * retired, so its readers start again on the file's new state
+   */
+  replaced: boolean
   /** set when the body lands: see {@link FetchedRange.owned} */
   owned: boolean
 }
@@ -64,7 +73,8 @@ interface Reader extends Span {
   signal: AbortSignal | undefined
   doFetch: FetchByteRange
   poolKeyOf: PoolKeyOf
-  settle: (plan: Plan) => void
+  /** undefined if a clear came first, and the read has to start again */
+  settle: (plan: Plan | undefined) => void
 }
 
 /** the reads that arrived in one microtask turn and have gaps to fetch */
@@ -81,11 +91,10 @@ interface FileState {
   /**
    * Set once this state has left `files`, by a clear or by the file changing on
    * the server, with the file's size as it was known then. Requests still in
-   * flight for it give their readers the bytes they asked for, but put nothing
-   * back in the cache, and are checked against this size rather than the one
-   * the file's new state has learned since.
+   * flight for it put nothing back in the cache, and are checked against this
+   * size rather than the one the file's new state has learned since.
    */
-  retired: { size: number | undefined } | undefined
+  retired: { size: number | undefined; cleared: boolean } | undefined
 }
 
 /** what a read assembles its bytes from, captured before its first await */
@@ -138,12 +147,11 @@ export type FetchByteRange = (
 export type PoolKeyOf = (key: string) => string | undefined
 
 /**
- * A `stat` request in flight. A clear during the request makes it `stale`,
- * which stops it recording the size it learns.
+ * A `stat` request in flight. A clear during the request takes it out of
+ * `probes`, which stops it recording the size it learns.
  */
-interface SizeProbe {
+interface SizeProbe extends Shared {
   size: Promise<number | undefined>
-  stale: boolean
 }
 
 const files = new Map<string, FileState>()
@@ -444,19 +452,16 @@ function stopSweep() {
  * one file rather than all of them, see {@link clearCacheFor}.
  *
  * Leaves the concurrency pools alone. Reads in flight or queued for a slot are
- * marked stale and settle in turn as slots free; resetting or bypassing a pool
+ * kept and settle in turn as slots free; resetting or bypassing a pool
  * would let the next reads overshoot {@link MAX_CONCURRENT}. A transfer wedged
  * mid-body therefore stays wedged across a clear.
  */
 export function clearCache() {
   clears++
   for (const file of files.values()) {
-    retire(file)
+    retire(file, true)
   }
   sizeCache = new Map<string, KnownSize>()
-  for (const probe of probes.values()) {
-    probe.stale = true
-  }
   probes = new Map<string, SizeProbe>()
 }
 
@@ -475,13 +480,9 @@ export function clearCacheFor(key: string) {
   clears++
   const file = files.get(key)
   if (file !== undefined) {
-    retire(file)
+    retire(file, true)
   }
-  const probe = probes.get(key)
-  if (probe !== undefined) {
-    probe.stale = true
-    probes.delete(key)
-  }
+  probes.delete(key)
   sizeCache.delete(key)
 }
 
@@ -505,8 +506,8 @@ export function clearCount() {
  * size put back is worse, because nothing overwrites it: a file that grew stays
  * clamped to its old length.
  */
-function retire(file: FileState) {
-  file.retired ??= { size: getExactSize(file.key) }
+function retire(file: FileState, cleared: boolean) {
+  file.retired ??= { size: getExactSize(file.key), cleared }
   if (files.get(file.key) === file) {
     files.delete(file.key)
   }
@@ -671,13 +672,13 @@ async function limitConcurrency<T>(
  * missing and each issued its own request — measured, ten concurrent `stat()`
  * calls made ten requests for one number.
  *
- * The request is shared, so it runs under no caller's signal: `signal` stops
- * only this caller's wait for it. One byte is not worth a reference count.
+ * The request is shared, so it runs under its own signal, aborted once every
+ * caller waiting on it has given up.
  */
 export async function probeSize(
   key: string,
   signal: AbortSignal | undefined,
-  fetchSize: () => Promise<number | undefined>,
+  fetchSize: (signal: AbortSignal) => Promise<number | undefined>,
 ) {
   const known = getExactSize(key)
   if (known !== undefined) {
@@ -685,18 +686,30 @@ export async function probeSize(
   }
   signal?.throwIfAborted()
   let probe = probes.get(key)
-  if (probe === undefined) {
+  if (probe === undefined || probe.controller.signal.aborted) {
+    const controller = new AbortController()
     const started: SizeProbe = {
-      size: limitConcurrency(poolKeyForUrl(key), fetchSize),
-      stale: false,
+      signals: new Map(),
+      pinned: false,
+      controller,
+      readers: 0,
+      size: limitConcurrency(
+        poolKeyForUrl(key),
+        () => {
+          controller.signal.throwIfAborted()
+          return fetchSize(controller.signal)
+        },
+        controller.signal,
+      ),
     }
     const remove = () => {
+      leave(started)
       if (probes.get(key) === started) {
         probes.delete(key)
       }
     }
     started.size.then(size => {
-      if (!started.stale && size !== undefined) {
+      if (size !== undefined && probes.get(key) === started) {
         recordSize(key, size)
       }
       remove()
@@ -704,6 +717,7 @@ export async function probeSize(
     probes.set(key, started)
     probe = started
   }
+  join(probe, signal)
   const size = await waitAsCaller(probe.size, signal)
   return getExactSize(key) ?? size
 }
@@ -826,16 +840,20 @@ function dispatch(
     pinned: false,
     controller,
     readers: 0,
+    replaced: false,
     owned: false,
     body: fetched.then(({ bytes, total, owned }) => {
       pending.owned = owned === true
-      // a retired file is held to its own size, so a request from before a
-      // clear is not refused for what the new copy's reads have learned, while
-      // one from before a change is, its bytes being as new as these
+      // a retired file is held to its own size, not to what reads of the new
+      // copy have learned
       const { retired } = file
       const known = retired ? retired.size : getExactSize(file.key)
       if (total !== undefined && known !== undefined && total !== known) {
-        retire(file)
+        if (retired?.cleared) {
+          pending.replaced = true
+          return bytes
+        }
+        retire(file, false)
         throw new Error(
           `${file.key} changed on the server while it was open (${known} bytes when first read, ${total} bytes now), so bytes already read from it cannot be combined with new ones; reload the page, or call clearCacheFor on it, to read the new copy`,
         )
@@ -860,14 +878,7 @@ function dispatch(
     }),
   }
   const settle = () => {
-    // nothing reads these once the request has settled, and holding them would
-    // pin each reader's AbortController behind this request. Removed by
-    // reference: Node 22 holds a `{ signal }` option's removal hook weakly,
-    // one per target, so a GC orphans all but the last one on a signal
-    for (const [signal, onAbort] of pending.signals) {
-      signal.removeEventListener('abort', onAbort)
-    }
-    pending.signals.clear()
+    leave(pending)
     // runs after the insert above, so a byte is never absent from both the
     // cache and the pending list
     file.pending.splice(file.pending.indexOf(pending), 1)
@@ -887,7 +898,7 @@ function dispatch(
  * of a caller that never asked to be cancellable, and it means one signal-free
  * read makes that request uncancellable for everyone sharing it.
  */
-function join(pending: Pending, signal: AbortSignal | undefined) {
+function join(pending: Shared, signal: AbortSignal | undefined) {
   // A reader that has already given up is not a waiter: an `abort` listener
   // never fires on a signal that aborted before it was added, so counting it
   // would leave the request uncancellable for everyone sharing it. Nor may it
@@ -909,8 +920,21 @@ function join(pending: Pending, signal: AbortSignal | undefined) {
   }
 }
 
+/**
+ * Forget the readers of a request that has settled. Nothing reads them any
+ * more, and holding them would pin each reader's AbortController behind the
+ * request. Removed by reference: Node 22 holds a `{ signal }` option's removal
+ * hook weakly, one per target, so a GC orphans all but the last one on a signal.
+ */
+function leave(pending: Shared) {
+  for (const [signal, onAbort] of pending.signals) {
+    signal.removeEventListener('abort', onAbort)
+  }
+  pending.signals.clear()
+}
+
 /** cancel a request once no reader is left who wants it */
-function abortIfUnwanted(pending: Pending, reason: unknown) {
+function abortIfUnwanted(pending: Shared, reason: unknown) {
   if (!pending.pinned && pending.signals.size === 0) {
     pending.controller.abort(reason)
   }
@@ -998,6 +1022,12 @@ function nextCover(file: FileState, at: number) {
 function flush(file: FileState, turn: Turn) {
   if (file.turn === turn) {
     file.turn = undefined
+  }
+  if (file.retired) {
+    for (const reader of turn.readers) {
+      reader.settle(undefined)
+    }
+    return
   }
   const now = Date.now()
   const size = getSize(file.key)
@@ -1202,13 +1232,21 @@ export async function getCachedRange(
     return new Uint8Array(0)
   }
   const file = fileFor(key)
+  // A clear that comes while this read waits may mean the file was replaced.
+  // What the read holds by then, the end it was clamped to included, is of the
+  // old copy, and must not be joined to bytes of the new one.
+  const startAgain = () =>
+    getCachedRange(key, start, length, signal, doFetch, poolKeyOf)
   let plan = planNow(file, start, end, signal)
   if (plan === undefined) {
-    plan = await new Promise<Plan>(settle => {
+    plan = await new Promise<Plan | undefined>(settle => {
       enqueue(file, { start, end, signal, doFetch, poolKeyOf, settle })
     })
     // the flush plans nothing for a reader that gave up while it waited
     signal?.throwIfAborted()
+  }
+  if (plan === undefined) {
+    return startAgain()
   }
   let bodies: Uint8Array<ArrayBuffer>[] = []
   if (plan.pending.length > 0) {
@@ -1222,9 +1260,15 @@ export async function getCachedRange(
       signal?.throwIfAborted()
     }
   }
+  if (plan.pending.some(request => request.replaced)) {
+    return startAgain()
+  }
   const head = assemble(plan, bodies)
   if (plan.end === end || head.length < plan.end - start) {
     return head
+  }
+  if (file.retired) {
+    return startAgain()
   }
   const tail = await getCachedRange(
     key,
@@ -1255,7 +1299,7 @@ function waitAsCaller<T>(promise: Promise<T>, signal: AbortSignal | undefined) {
   const onAbort = () => {
     reject(signal.reason)
   }
-  // removed by reference, for the reason in dispatch's settle
+  // removed by reference, for the reason in leave
   signal.addEventListener('abort', onAbort, { once: true })
   return Promise.race([promise, aborted]).finally(() => {
     signal.removeEventListener('abort', onAbort)

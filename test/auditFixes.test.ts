@@ -120,7 +120,7 @@ describe('a clear while the file is being replaced', () => {
     expect(await file.stat()).toEqual({ size: 2_000_000 })
   })
 
-  test('a read that spans the two copies is still refused', async () => {
+  test('a read that spans the two copies starts again on the new one', async () => {
     const url = 'https://replaced.example.com/b'
     const { open, opened } = gate()
     let version = 1
@@ -141,10 +141,54 @@ describe('a clear while the file is being replaced', () => {
     await wait(5)
     clearCacheFor(url)
     open()
-    await expect(spanning).rejects.toThrow(
-      /\(1000000 bytes when first read, 2000000 bytes now\)/,
-    )
+    expect(await spanning).toEqual(new Uint8Array(131_072).fill(2))
   })
+
+  test('a read whose tail waited for another request starts again', async () => {
+    const url = 'https://replaced.example.com/c'
+    const { open, opened } = gate()
+    let version = 1
+    const { fetch } = serve({
+      size: () => version * 1_000_000,
+      fill: () => version,
+      before: () => (version === 1 ? opened : wait(1)),
+    })
+    const file = new RemoteFileWithRangeCache(url, { fetch })
+    const a = file.read(100_000, 0)
+    await wait(2)
+    const b = file.read(100_000, 50_000)
+    await wait(2)
+    version = 2
+    clearCacheFor(url)
+    open()
+    expect(await a).toEqual(new Uint8Array(100_000).fill(1))
+    expect(await b).toEqual(new Uint8Array(100_000).fill(2))
+  })
+
+  test.each([
+    ['in the same tick', 0],
+    ['in flight', 5],
+  ])(
+    'a read %s as it is not cut short at the old size',
+    async (_name, delay) => {
+      const url = 'https://replaced.example.com/d'
+      let version = 1
+      const { fetch } = serve({
+        size: () => version * 1_000_000,
+        fill: () => version,
+        before: () => wait(10),
+      })
+      const file = new RemoteFileWithRangeCache(url, { fetch })
+      await file.read(4, 0)
+      version = 2
+      const read = file.read(100, 999_950)
+      if (delay > 0) {
+        await wait(delay)
+      }
+      clearCacheFor(url)
+      expect(await read).toEqual(new Uint8Array(100).fill(2))
+    },
+  )
 
   test('a wrapped stat from before it does not put the old size back', async () => {
     const { open, opened } = gate()
@@ -185,6 +229,38 @@ test('aborting one handle leaves another waiting on the same size', async () => 
   expect(counts.requests).toBe(1)
 })
 
+test('a size probe every caller gave up on is cancelled', async () => {
+  const url = 'https://stat.example.com/b'
+  const controller = new AbortController()
+  let cancelled = false
+  // the headers arrive and the body never does
+  const wedged = async (_url: unknown, init?: RequestInit) =>
+    new Response(
+      new ReadableStream({
+        start(stream) {
+          init?.signal?.addEventListener('abort', () => {
+            cancelled = true
+            stream.error(init.signal?.reason)
+          })
+        },
+      }),
+      { status: 206, headers: { 'content-range': 'bytes 0-0/10' } },
+    )
+  const stat = new RemoteFileWithRangeCache(url, {
+    fetch: wedged,
+    signal: controller.signal,
+  }).stat()
+  await wait(5)
+  controller.abort(new Error('closed'))
+  // in the same tick, before the cancelled probe has settled
+  const next = new RemoteFileWithRangeCache(url, {
+    fetch: serve().fetch,
+  }).stat()
+  await expect(stat).rejects.toThrow('closed')
+  expect(cancelled).toBe(true)
+  await expect(next).resolves.toEqual({ size: 10_000_000 })
+})
+
 test('relative URLs share the page’s pool', async () => {
   vi.stubGlobal('location', {
     href: 'https://page.example.com/app/',
@@ -200,27 +276,29 @@ test('relative URLs share the page’s pool', async () => {
 })
 
 describe('a fetch whose body is a node stream', () => {
-  const nodeStreamed = (status: number) => async () => {
-    const bytes = new Uint8Array(10).fill(7)
+  const bytes = new Uint8Array(10).fill(7)
+  const nodeStreamed = (status: number, body: Readable) => async () => {
     const res = new Response(bytes, {
       status,
       headers: { 'content-range': 'bytes 0-9/10' },
     })
-    Object.defineProperty(res, 'body', { value: Readable.from([bytes]) })
+    Object.defineProperty(res, 'body', { value: body })
     return res
   }
 
   test('is read', async () => {
     const file = new RemoteFileWithRangeCache('https://node.example.com/a', {
-      fetch: nodeStreamed(206),
+      fetch: nodeStreamed(206, Readable.from([bytes])),
     })
     expect([...(await file.read(4, 0))]).toEqual([7, 7, 7, 7])
   })
 
-  test('reports its status when refused', async () => {
+  test('reports its status and is released when refused', async () => {
+    const body = Readable.from([bytes])
     const file = new RemoteFileWithRangeCache('https://node.example.com/b', {
-      fetch: nodeStreamed(404),
+      fetch: nodeStreamed(404, body),
     })
     await expect(file.read(4, 0)).rejects.toThrow(/HTTP 404/)
+    expect(body.destroyed).toBe(true)
   })
 })

@@ -100,8 +100,8 @@ every read, so a pool per URL would be a new pool each time and cap nothing.
 `stat()` goes through the pool too, because it is a real request against the
 same server, so N readers opening at once do not issue N stats outside the cap.
 `stat()` also goes through `probeSize`, so those N readers share one request
-rather than making N of them for one number. That request runs under no reader's
-signal, so aborting one handle ends only its own wait.
+rather than making N of them for one number. It is reference-counted as a range
+request is, so aborting one handle ends only its own wait.
 
 `clearCache` leaves the pools alone. A read queued for a slot when the cache is
 cleared is in-flight work like any other. The clear retires the file's state, so

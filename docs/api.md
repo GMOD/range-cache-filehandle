@@ -124,7 +124,10 @@ The constructor throws a `TypeError` when `inner`, or any handle it wraps in
 turn, is a `CachedFilehandle` or `RemoteFileWithRangeCache` caching under `key`,
 because the inner read would wait on the request the outer one is waiting on it
 to answer. Around a handle that caches under another key, the outer requests
-take no concurrency slot, since the inner ones take their own.
+take no concurrency slot, since the inner ones take their own. It recognizes
+only those two classes. Do not hide one inside a wrapper of your own on the same
+origin: outer and inner requests would share a pool, and 20 concurrent reads
+would wait on each other forever.
 
 `read` and `stat` go through the cache, while `readFile`, `close` and `source`
 pass straight to the inner handle. `CachedFilehandle` records a size from `stat`
@@ -166,6 +169,10 @@ Drop every cached extent and every known size, mostly for tests.
 concurrency pools. A read already running or queued for a slot gets its bytes,
 settling in turn as slots free, but those bytes do not repopulate the emptied
 cache. To stop the work, abort the signals you passed to it.
+
+A server whose file changed size between a read starting and the clear may
+answer it from the new copy. The read then starts again on that copy, rather
+than joining bytes of the two.
 
 Because the pools keep their counts, a transfer stalled mid-body stays stalled
 after a clear. That follows from setting no time limit on a transfer;

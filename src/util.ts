@@ -74,6 +74,16 @@ export function discardBody(res: Response) {
   if (isWebStream(res.body)) {
     // the body is being dropped either way, so a failure to cancel says nothing
     res.body.cancel().catch(() => undefined)
+  } else {
+    const body: unknown = res.body
+    if (
+      typeof body === 'object' &&
+      body !== null &&
+      'destroy' in body &&
+      typeof body.destroy === 'function'
+    ) {
+      body.destroy()
+    }
   }
 }
 
