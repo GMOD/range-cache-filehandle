@@ -33,6 +33,11 @@ For a file that has not changed they all agree. For one rewritten in place the
 newest is the truth, so a `stat()` after the rewrite lifts a size an earlier
 short body recorded.
 
+A range response is the exception: it cannot change a size already known. One
+whose total differs means the file changed, and one that stops short of the
+known size without giving a total may only be truncated. Both fail the read
+rather than cut later reads short. `clearCacheFor` forgets the size.
+
 A 416 with no readable length states nothing: it only says the file ends at or
 before the start of the range. That bound clamps reads, but `stat()` does not
 answer with it.

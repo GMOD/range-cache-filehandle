@@ -30,9 +30,10 @@ to do about it.
   only useful content of the response. The size lets the cache clamp every later
   over-read instead of having it refused again, and it is the only way `stat()`
   can answer for an empty file, every range of which is unsatisfiable. A 416
-  with no readable length still bounds the file at the start of the range. A 416
-  whose reported length puts the range _inside_ the file contradicts itself, so
-  the read fails: an empty read would pass for the end of the file.
+  with no readable length still bounds the file at the start of the range,
+  unless that is inside a file whose size is already known, which is an error. A
+  416 whose reported length puts the range _inside_ the file contradicts itself,
+  so the read fails: an empty read would pass for the end of the file.
 
 ## No status came back
 

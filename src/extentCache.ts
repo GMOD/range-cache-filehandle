@@ -737,8 +737,9 @@ export async function probeSize(
  * agrees, and for one rewritten in place the newest is the truth: a `stat` after
  * the rewrite has to lift a size an earlier short body recorded, or every read
  * past the old end returns empty for the life of the process. A range response
- * is the exception: one whose total contradicts a recorded size fails, since
- * the bytes already read belong to the old file.
+ * is the exception: one that contradicts a recorded size fails, by its total,
+ * since the bytes already read belong to the old file, or by stopping short of
+ * that size with no total, since a truncated answer looks the same.
  *
  * The one door into the size cache besides {@link recordBound}, and so where
  * finiteness is checked. A non-finite size does not fail, it *poisons*:
@@ -858,6 +859,22 @@ function dispatch(
         retire(file, false)
         throw new Error(
           `${file.key} changed on the server while it was open (${known} bytes when first read, ${total} bytes now), so bytes already read from it cannot be combined with new ones; reload the page, or call clearCacheFor on it, to read the new copy`,
+        )
+      }
+      // Stops short of the end a known size gives it, with no total to say the
+      // size is wrong. Taken as the end of the file it would empty every later
+      // read past here, so it fails alone: the size and the cache stand.
+      if (
+        total === undefined &&
+        known !== undefined &&
+        start + bytes.length < Math.min(end, known)
+      ) {
+        if (retired?.cleared) {
+          pending.replaced = true
+          return bytes
+        }
+        throw new Error(
+          `${file.key} gave ${bytes.length} bytes for bytes ${start}-${end - 1} of a file known to be ${known} bytes (the answer stops short of the end of the file and does not say how long it is, so it is not taken for the end; a caching proxy in front of the file is the usual cause, and if the file was replaced with a shorter one, clearCacheFor lets the new copy be read)`,
         )
       }
       if (retired) {

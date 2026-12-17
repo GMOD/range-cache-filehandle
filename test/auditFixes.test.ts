@@ -399,3 +399,58 @@ describe('a custom fetch that never settles', () => {
     expect(await next).toHaveLength(10)
   })
 })
+
+describe('an answer that stops short of a known size', () => {
+  const url = 'https://proxy.example.com/a'
+  const size = 1_000_000
+
+  // a server behind a proxy that answers one request badly
+  function proxied(bad: () => Response) {
+    const { fetch } = serve({ size: () => size })
+    const state = { bad: false }
+    const file = new RemoteFileWithRangeCache(url, {
+      fetch: async (input: unknown, init?: RequestInit) => {
+        if (state.bad) {
+          state.bad = false
+          return bad()
+        }
+        return fetch(input, init)
+      },
+    })
+    return { file, state }
+  }
+
+  test.each([
+    ['a 416 with no length', () => new Response(null, { status: 416 })],
+    [
+      'a short 206 with no Content-Range',
+      () => new Response(new Uint8Array(100), { status: 206 }),
+    ],
+  ])('%s fails its read and no other', async (_name, bad) => {
+    const { file, state } = proxied(bad)
+    await file.read(10, 0)
+    state.bad = true
+    await expect(file.read(1000, 500_000)).rejects.toThrow(
+      /of a file known to be 1000000 bytes/,
+    )
+    expect(getSize(url)).toBe(size)
+    expect(await file.read(10, 700_000)).toHaveLength(10)
+    expect(await file.read(1000, 500_000)).toHaveLength(1000)
+    expect(await file.read(1000, size - 10)).toHaveLength(10)
+  })
+
+  test('a size learned while a read past the end was in flight is not contradicted', async () => {
+    const { open, opened } = gate()
+    const file = new RemoteFileWithRangeCache(url, {
+      fetch: async () => {
+        await opened
+        return new Response(new Uint8Array(100), { status: 206 })
+      },
+    })
+    const read = file.read(1000, 0)
+    await wait(2)
+    recordSize(url, 100)
+    open()
+    expect(await read).toHaveLength(100)
+  })
+})
