@@ -1,5 +1,5 @@
 import { RemoteFileWithRangeCache } from './RemoteFileWithRangeCache.ts'
-import { getCachedRange, recordSize } from './extentCache.ts'
+import { clearCount, getCachedRange, recordSize } from './extentCache.ts'
 import { assertReadArgs } from './util.ts'
 
 import type {
@@ -44,10 +44,14 @@ export class CachedFilehandle implements GenericFilehandle {
 
   constructor(inner: GenericFilehandle, key: string) {
     // the inner read would plan against the request the outer one is waiting
-    // on it to answer, and wait on itself
+    // on it to answer, and wait on itself, however many wrappers down it is
+    let wrapped = inner
+    while (wrapped instanceof CachedFilehandle && wrapped.key !== key) {
+      wrapped = wrapped.inner
+    }
     if (
-      (inner instanceof CachedFilehandle && inner.key === key) ||
-      (inner instanceof RemoteFileWithRangeCache && inner.source === key)
+      wrapped instanceof CachedFilehandle ||
+      (wrapped instanceof RemoteFileWithRangeCache && wrapped.source === key)
     ) {
       throw new TypeError(
         `CachedFilehandle cannot wrap a handle that caches under the same key, ${key}`,
@@ -81,6 +85,12 @@ export class CachedFilehandle implements GenericFilehandle {
           signal,
         }),
       }),
+      // an inner handle with a cache takes a slot for its own requests, and
+      // twenty reads holding one here would leave none for it to take
+      this.inner instanceof CachedFilehandle ||
+        this.inner instanceof RemoteFileWithRangeCache
+        ? () => undefined
+        : undefined,
     )
   }
 
@@ -100,10 +110,15 @@ export class CachedFilehandle implements GenericFilehandle {
   // annotated rather than inferred: the `--module commonjs` pass cannot name
   // `Stats` from the inferred type and fails the build (TS2883)
   async stat(): Promise<Stats> {
+    const before = clearCount()
     const stats = await this.inner.stat()
     // A `RemoteFile` answers `{ size: 0 }` when it cannot see Content-Range,
-    // and recording that would empty every read
-    if (stats.size > 0 || stats.mtimeMs !== undefined) {
+    // and recording that would empty every read. Nor is a size from before a
+    // clear recorded: it may be of the file the clear was called to forget
+    if (
+      clearCount() === before &&
+      (stats.size > 0 || stats.mtimeMs !== undefined)
+    ) {
       recordSize(this.key, stats.size)
     }
     return stats

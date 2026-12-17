@@ -6,7 +6,12 @@ import {
   statusHint,
   withResponseDeadline,
 } from './errors.ts'
-import { getCachedRange, probeSize, recordSize } from './extentCache.ts'
+import {
+  getCachedRange,
+  poolKeyForUrl,
+  probeSize,
+  recordSize,
+} from './extentCache.ts'
 import {
   assertReadArgs,
   discardBody,
@@ -47,10 +52,11 @@ export class RemoteFileWithRangeCache extends RemoteFile {
   async stat() {
     // Bypasses the cache, where a cached extent would answer without the
     // Content-Range that carries the size
+    const { signal, ...init } = this.buildRequest({})
     const size = await probeSize(
       this.url,
-      async () =>
-        (await this.fetchRange(this.url, 0, 0, this.buildRequest({}))).total,
+      signal ?? undefined,
+      async () => (await this.fetchRange(this.url, 0, 0, init)).total,
     )
     if (size === undefined) {
       // No Content-Range carrying a length came back. Throw rather than
@@ -229,6 +235,7 @@ export class RemoteFileWithRangeCache extends RemoteFile {
       length,
       init?.signal ?? undefined,
       (s, e, signal) => this.fetchRange(url, s, e, { ...init, signal }),
+      poolKeyForUrl,
     )
   }
 

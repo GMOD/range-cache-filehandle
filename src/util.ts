@@ -71,8 +71,18 @@ export function parseContentRange(header: string | null) {
  * exactly when a reader is retrying hard — exhausts the agent.
  */
 export function discardBody(res: Response) {
-  // the body is being dropped either way, so a failure to cancel says nothing
-  res.body?.cancel().catch(() => undefined)
+  if (isWebStream(res.body)) {
+    // the body is being dropped either way, so a failure to cancel says nothing
+    res.body.cancel().catch(() => undefined)
+  }
+}
+
+/**
+ * Whether a body can be read and cancelled as one. A Response-like from a
+ * custom `fetch` may have none, or a node stream, as node-fetch's does.
+ */
+function isWebStream(body: unknown): body is ReadableStream<Uint8Array> {
+  return typeof body === 'object' && body !== null && 'getReader' in body
 }
 
 /**
@@ -88,8 +98,7 @@ export function discardBody(res: Response) {
  * within it, and only asking again separates that from one that goes on.
  */
 export async function readBodyAtMost(res: Response, limit: number) {
-  if (!res.body) {
-    // a Response-like from a custom `fetch` may have no body stream
+  if (!isWebStream(res.body)) {
     const bytes = new Uint8Array(await res.arrayBuffer())
     return bytes.byteLength > limit ? undefined : bytes
   }

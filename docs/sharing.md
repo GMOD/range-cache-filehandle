@@ -100,14 +100,15 @@ every read, so a pool per URL would be a new pool each time and cap nothing.
 `stat()` goes through the pool too, because it is a real request against the
 same server, so N readers opening at once do not issue N stats outside the cap.
 `stat()` also goes through `probeSize`, so those N readers share one request
-rather than making N of them for one number.
+rather than making N of them for one number. That request runs under no reader's
+signal, so aborting one handle ends only its own wait.
 
 `clearCache` leaves the pools alone. A read queued for a slot when the cache is
-cleared is in-flight work like any other. The clear marks it stale, so its bytes
-do not go back into the emptied cache, and it waits its turn and settles when a
-slot frees. Dropping its resolver would strand its caller with no resolve and no
-reject, and releasing every queued read at once would put more than 20 requests
-on the wire.
+cleared is in-flight work like any other. The clear retires the file's state, so
+its bytes do not go back into the emptied cache, and it waits its turn and
+settles when a slot frees. Dropping its resolver would strand its caller with no
+resolve and no reject, and releasing every queued read at once would put more
+than 20 requests on the wire.
 
 The pool removes a request whose readers have all given up from the queue,
 instead of letting it wait for a slot it no longer needs. Without that removal

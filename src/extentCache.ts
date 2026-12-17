@@ -20,7 +20,7 @@ import {
   PIECE_SIZE,
   SWEEP_INTERVAL_MS,
 } from './constants.ts'
-import { unrefIfPossible } from './util.ts'
+import { httpOrigin, unrefIfPossible } from './util.ts'
 
 /** a byte range `[start, end)` */
 interface Span {
@@ -53,12 +53,6 @@ interface Pending extends Span {
   pinned: boolean
   /** aborts when every reader has given up. what the request runs under */
   controller: AbortController
-  /**
-   * set by a clear that happened while this request was in flight. Its readers
-   * still get their bytes — they asked before the clear and are entitled to
-   * them — but nothing it produces goes back into the cache the clear emptied.
-   */
-  stale: boolean
   /** how many reads joined it, over its whole life */
   readers: number
   /** set when the body lands: see {@link FetchedRange.owned} */
@@ -69,13 +63,13 @@ interface Pending extends Span {
 interface Reader extends Span {
   signal: AbortSignal | undefined
   doFetch: FetchByteRange
+  poolKeyOf: PoolKeyOf
   settle: (plan: Plan) => void
 }
 
 /** the reads that arrived in one microtask turn and have gaps to fetch */
 interface Turn {
   readers: Reader[]
-  stale: boolean
 }
 
 interface FileState {
@@ -84,6 +78,14 @@ interface FileState {
   extents: Extent[]
   pending: Pending[]
   turn: Turn | undefined
+  /**
+   * Set once this state has left `files`, by a clear or by the file changing on
+   * the server, with the file's size as it was known then. Requests still in
+   * flight for it give their readers the bytes they asked for, but put nothing
+   * back in the cache, and are checked against this size rather than the one
+   * the file's new state has learned since.
+   */
+  retired: { size: number | undefined } | undefined
 }
 
 /** what a read assembles its bytes from, captured before its first await */
@@ -95,6 +97,7 @@ interface Plan extends Span {
 /** a gap one turn will fetch, and the fetch of the reader that planned it */
 interface Gap extends Span {
   doFetch: FetchByteRange
+  poolKeyOf: PoolKeyOf
 }
 
 /**
@@ -129,20 +132,27 @@ export type FetchByteRange = (
 ) => Promise<FetchedRange>
 
 /**
- * A `stat` request in flight. `stale` works as on {@link Pending}: a clear
- * during the request stops it recording the size it learns.
+ * The {@link Pool} a key's requests take their slots from, or undefined to take
+ * none, for a source whose own requests take one.
+ */
+export type PoolKeyOf = (key: string) => string | undefined
+
+/**
+ * A `stat` request in flight. A clear during the request makes it `stale`,
+ * which stops it recording the size it learns.
  */
 interface SizeProbe {
   size: Promise<number | undefined>
   stale: boolean
 }
 
-let files = new Map<string, FileState>()
+const files = new Map<string, FileState>()
 /** the LRU list over every extent of every file; `oldest` is evicted first */
 let oldest: Extent | undefined
 let newest: Extent | undefined
 let held = 0
 let limit = CACHE_LIMIT
+let clears = 0
 /**
  * A file's size, or only an upper bound on it when `exact` is false.
  */
@@ -170,7 +180,13 @@ let probes = new Map<string, SizeProbe>()
 function fileFor(key: string) {
   let file = files.get(key)
   if (file === undefined) {
-    file = { key, extents: [], pending: [], turn: undefined }
+    file = {
+      key,
+      extents: [],
+      pending: [],
+      turn: undefined,
+      retired: undefined,
+    }
     files.set(key, file)
   }
   return file
@@ -433,12 +449,14 @@ function stopSweep() {
  * mid-body therefore stays wedged across a clear.
  */
 export function clearCache() {
+  clears++
   for (const file of files.values()) {
-    forget(file)
+    retire(file)
   }
-  files = new Map<string, FileState>()
   sizeCache = new Map<string, KnownSize>()
-  markStale(probes.values())
+  for (const probe of probes.values()) {
+    probe.stale = true
+  }
   probes = new Map<string, SizeProbe>()
 }
 
@@ -451,13 +469,13 @@ export function clearCache() {
  * Deliberately does not *cancel* in-flight requests: a read still waiting on one
  * is entitled to its bytes, and its own cleanup removes it. What those requests
  * may no longer do is put the file back in the cache once they land, which is
- * what marking them stale prevents.
+ * what retiring the file prevents.
  */
 export function clearCacheFor(key: string) {
+  clears++
   const file = files.get(key)
   if (file !== undefined) {
-    forget(file)
-    files.delete(key)
+    retire(file)
   }
   const probe = probes.get(key)
   if (probe !== undefined) {
@@ -465,6 +483,15 @@ export function clearCacheFor(key: string) {
     probes.delete(key)
   }
   sizeCache.delete(key)
+}
+
+/**
+ * How many clears there have been. A caller that learns a size outside the
+ * cache, and so outside {@link probeSize}, compares it across its request and
+ * records nothing if it moved: the size may be of the file the clear forgot.
+ */
+export function clearCount() {
+  return clears
 }
 
 /**
@@ -478,23 +505,17 @@ export function clearCacheFor(key: string) {
  * size put back is worse, because nothing overwrites it: a file that grew stays
  * clamped to its old length.
  */
-function forget(file: FileState) {
+function retire(file: FileState) {
+  file.retired ??= { size: getExactSize(file.key) }
+  if (files.get(file.key) === file) {
+    files.delete(file.key)
+  }
   for (const extent of file.extents.splice(0)) {
     unlink(extent)
     held -= extent.end - extent.start
   }
-  markStale(file.pending)
-  if (file.turn !== undefined) {
-    file.turn.stale = true
-  }
   if (held === 0) {
     stopSweep()
-  }
-}
-
-function markStale(entries: Iterable<{ stale: boolean }>) {
-  for (const entry of entries) {
-    entry.stale = true
   }
 }
 
@@ -516,6 +537,9 @@ function markStale(entries: Iterable<{ stale: boolean }>) {
  * Only for http(s). A `file://` URL has an origin of `"null"`, so every local
  * file in the process would share one pool of twenty for no reason — there is no
  * server to be polite to.
+ *
+ * Absolute URLs only: a key here may be any string a `CachedFilehandle` was
+ * given. {@link poolKeyForUrl} is for a key known to be a URL.
  */
 function poolKeyFor(key: string) {
   try {
@@ -526,6 +550,11 @@ function poolKeyFor(key: string) {
   } catch {
     return key
   }
+}
+
+/** as {@link poolKeyFor}, with a relative URL resolved against the page */
+export function poolKeyForUrl(url: string) {
+  return httpOrigin(url) ?? url
 }
 
 function poolFor(key: string) {
@@ -599,11 +628,13 @@ async function waitForSlot(pool: Pool, signal: AbortSignal | undefined) {
 }
 
 async function limitConcurrency<T>(
-  key: string,
+  poolKey: string | undefined,
   fn: () => Promise<T>,
   signal?: AbortSignal,
 ) {
-  const poolKey = poolKeyFor(key)
+  if (poolKey === undefined) {
+    return fn()
+  }
   const pool = poolFor(poolKey)
   if (pool.active < MAX_CONCURRENT) {
     pool.active++
@@ -619,7 +650,9 @@ async function limitConcurrency<T>(
     // Unreachable: waitForSlot only declines to claim a slot when `signal`
     // aborted. Throw rather than assert, so a future refactor that breaks that
     // fails loudly instead of running the request without a slot.
-    throw new Error(`internal: gave up waiting for a request slot for ${key}`)
+    throw new Error(
+      `internal: gave up waiting for a request slot for ${poolKey}`,
+    )
   }
   try {
     return await fn()
@@ -637,22 +670,27 @@ async function limitConcurrency<T>(
  * already arrived, so N handles opening a file together each found the size
  * missing and each issued its own request — measured, ten concurrent `stat()`
  * calls made ten requests for one number.
+ *
+ * The request is shared, so it runs under no caller's signal: `signal` stops
+ * only this caller's wait for it. One byte is not worth a reference count.
  */
 export async function probeSize(
   key: string,
+  signal: AbortSignal | undefined,
   fetchSize: () => Promise<number | undefined>,
 ) {
   const known = getExactSize(key)
   if (known !== undefined) {
     return known
   }
+  signal?.throwIfAborted()
   let probe = probes.get(key)
   if (probe === undefined) {
     const started: SizeProbe = {
-      size: limitConcurrency(key, fetchSize),
+      size: limitConcurrency(poolKeyForUrl(key), fetchSize),
       stale: false,
     }
-    const forget = () => {
+    const remove = () => {
       if (probes.get(key) === started) {
         probes.delete(key)
       }
@@ -661,12 +699,12 @@ export async function probeSize(
       if (!started.stale && size !== undefined) {
         recordSize(key, size)
       }
-      forget()
-    }, forget)
+      remove()
+    }, remove)
     probes.set(key, started)
     probe = started
   }
-  const size = await probe.size
+  const size = await waitAsCaller(probe.size, signal)
   return getExactSize(key) ?? size
 }
 
@@ -760,18 +798,17 @@ function getExactSize(key: string) {
 
 /**
  * Issue one range request for `[start, end)` and publish it for other reads to
- * join. Its body is stored once it lands, unless a clear has made it stale.
+ * join. Its body is stored once it lands, unless a clear has retired the file.
  */
 function dispatch(
   file: FileState,
-  { start, end, doFetch }: Gap,
-  stale: boolean,
+  { start, end, doFetch, poolKeyOf }: Gap,
 ): Pending {
   // The request runs under its own signal, not any one reader's: it is shared,
   // so it must outlive any one reader giving up. `join` registers them.
   const controller = new AbortController()
   const fetched = limitConcurrency(
-    file.key,
+    poolKeyOf(file.key),
     () => {
       // every reader gave up while this was queued, so there is nothing to ask
       // for. On a pan that is the ordinary case rather than a corner
@@ -788,24 +825,24 @@ function dispatch(
     signals: new Map(),
     pinned: false,
     controller,
-    stale,
     readers: 0,
     owned: false,
     body: fetched.then(({ bytes, total, owned }) => {
       pending.owned = owned === true
-      // before the stale check: the forget below makes every other request in
-      // flight stale, and their bytes are as new as these
-      const known = getExactSize(file.key)
+      // a retired file is held to its own size, so a request from before a
+      // clear is not refused for what the new copy's reads have learned, while
+      // one from before a change is, its bytes being as new as these
+      const { retired } = file
+      const known = retired ? retired.size : getExactSize(file.key)
       if (total !== undefined && known !== undefined && total !== known) {
-        forget(file)
-        if (files.get(file.key) === file) {
-          files.delete(file.key)
-        }
+        retire(file)
         throw new Error(
           `${file.key} changed on the server while it was open (${known} bytes when first read, ${total} bytes now), so bytes already read from it cannot be combined with new ones; reload the page, or call clearCacheFor on it, to read the new copy`,
         )
       }
-      if (!pending.stale) {
+      if (retired) {
+        retired.size ??= total
+      } else {
         if (total !== undefined) {
           recordSize(file.key, total)
         }
@@ -996,13 +1033,17 @@ function flush(file: FileState, turn: Turn) {
               : Math.min(gap.start + MIN_REQUEST, size)
           gap.end = Math.max(gap.end, Math.min(want, nextCover(file, gap.end)))
         }
-        planned.push({ ...gap, doFetch: reader.doFetch })
+        planned.push({
+          ...gap,
+          doFetch: reader.doFetch,
+          poolKeyOf: reader.poolKeyOf,
+        })
         addSpan(plannedCover, gap)
       }
     }
     plans.push({ reader, plan })
   }
-  const requests = merge(planned).map(gap => dispatch(file, gap, turn.stale))
+  const requests = merge(planned).map(gap => dispatch(file, gap))
   for (const { reader, plan } of plans) {
     // planned nothing, and must not touch the requests the others planned
     if (reader.signal?.aborted) {
@@ -1068,7 +1109,7 @@ function planNow(
 function enqueue(file: FileState, reader: Reader) {
   let { turn } = file
   if (turn === undefined) {
-    const started: Turn = { readers: [], stale: false }
+    const started: Turn = { readers: [] }
     file.turn = started
     queueMicrotask(() => {
       flush(file, started)
@@ -1141,6 +1182,7 @@ export async function getCachedRange(
   length: number,
   signal: AbortSignal | undefined,
   doFetch: FetchByteRange,
+  poolKeyOf: PoolKeyOf = poolKeyFor,
 ): Promise<Uint8Array<ArrayBuffer>> {
   // A read whose caller has already given up must not join, or even open, a
   // request. On a pan the abort routinely lands while the index is still
@@ -1163,7 +1205,7 @@ export async function getCachedRange(
   let plan = planNow(file, start, end, signal)
   if (plan === undefined) {
     plan = await new Promise<Plan>(settle => {
-      enqueue(file, { start, end, signal, doFetch, settle })
+      enqueue(file, { start, end, signal, doFetch, poolKeyOf, settle })
     })
     // the flush plans nothing for a reader that gave up while it waited
     signal?.throwIfAborted()
@@ -1190,6 +1232,7 @@ export async function getCachedRange(
     end - plan.end,
     signal,
     doFetch,
+    poolKeyOf,
   )
   const result = new Uint8Array(head.length + tail.length)
   result.set(head)
