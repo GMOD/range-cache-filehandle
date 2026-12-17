@@ -2,10 +2,11 @@ import { Readable } from 'node:stream'
 
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
-import { getSize } from '../src/extentCache.ts'
+import { getSize, recordSize } from '../src/extentCache.ts'
 import {
   CachedFilehandle,
   MAX_CONCURRENT,
+  RESPONSE_TIMEOUT_MS,
   RemoteFileWithRangeCache,
   clearCache,
   clearCacheFor,
@@ -17,6 +18,7 @@ import type { GenericFilehandle } from 'generic-filehandle2'
 afterEach(() => {
   clearCache()
   vi.unstubAllGlobals()
+  vi.useRealTimers()
 })
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
@@ -300,5 +302,100 @@ describe('a fetch whose body is a node stream', () => {
     })
     await expect(file.read(4, 0)).rejects.toThrow(/HTTP 404/)
     expect(body.destroyed).toBe(true)
+  })
+})
+
+test('a size learned and cleared as a read is planned does not move it', async () => {
+  const key = 'file:///moved'
+  const data = new Uint8Array(1000).map((_, i) => i % 251)
+  const inner: GenericFilehandle = {
+    read: async (length, position) => data.slice(position, position + length),
+    readFile: fakeReadFile(),
+    stat: async () => ({ size: data.length }),
+    close: async () => {},
+  }
+  const read = new CachedFilehandle(inner, key).read(100, 400)
+  // the read's flush is queued already, so these land either side of it
+  recordSize(key, 100)
+  queueMicrotask(() => {
+    clearCacheFor(key)
+  })
+  expect(await read).toHaveLength(0)
+})
+
+describe('a custom fetch that never settles', () => {
+  const url = 'https://signed.example.com/a'
+  const stalled = () => new Promise<Response>(() => {})
+
+  test('is given up on at the deadline, and gives its slots back', async () => {
+    vi.useFakeTimers()
+    const file = new RemoteFileWithRangeCache(url, { fetch: stalled })
+    const reads = Promise.allSettled(
+      Array.from({ length: MAX_CONCURRENT }, (_, i) =>
+        file.read(10, i * 200_000),
+      ),
+    )
+    await vi.advanceTimersByTimeAsync(RESPONSE_TIMEOUT_MS)
+    for (const read of await reads) {
+      expect(read).toMatchObject({
+        status: 'rejected',
+        reason: { message: expect.stringMatching(/^No response from/) },
+      })
+    }
+    vi.useRealTimers()
+    const { fetch } = serve()
+    const next = new RemoteFileWithRangeCache(url, { fetch }).read(10, 0)
+    expect(await next).toHaveLength(10)
+  })
+
+  test('does not lose the body of an answer that beats an abort', async () => {
+    // every order of the two within a few microtasks of each other
+    for (let lead = 0; lead < 8; lead++) {
+      for (let lag = 0; lag < 8; lag++) {
+        clearCache()
+        const { open, opened } = gate()
+        const controller = new AbortController()
+        const file = new RemoteFileWithRangeCache(url, {
+          fetch: async () => {
+            await opened
+            return new Response(new Uint8Array(65_536).fill(1), { status: 206 })
+          },
+        })
+        const read = file
+          .read(10, 0, { signal: controller.signal })
+          .catch(() => undefined)
+        await wait(0)
+        const after = async (ticks: number, then: () => void) => {
+          for (let i = 0; i < ticks; i++) {
+            await Promise.resolve()
+          }
+          then()
+        }
+        void after(lead, open)
+        void after(lag, () => {
+          controller.abort()
+        })
+        await read
+        await wait(0)
+        // an empty body would have bounded the file at 0
+        expect(getSize(url)).toBeUndefined()
+      }
+    }
+  })
+
+  test('gives its slots back when its readers abort', async () => {
+    const file = new RemoteFileWithRangeCache(url, { fetch: stalled })
+    const controller = new AbortController()
+    const reads = Promise.allSettled(
+      Array.from({ length: MAX_CONCURRENT }, (_, i) =>
+        file.read(10, i * 200_000, { signal: controller.signal }),
+      ),
+    )
+    await wait(2)
+    controller.abort()
+    await reads
+    const { fetch } = serve()
+    const next = new RemoteFileWithRangeCache(url, { fetch }).read(10, 0)
+    expect(await next).toHaveLength(10)
   })
 })

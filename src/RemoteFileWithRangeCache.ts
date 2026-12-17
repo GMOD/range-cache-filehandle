@@ -19,6 +19,7 @@ import {
   parseByteRange,
   parseContentRange,
   readBodyAtMost,
+  waitAsCaller,
 } from './util.ts'
 
 import type { FetchedRange } from './extentCache.ts'
@@ -208,9 +209,19 @@ export class RemoteFileWithRangeCache extends RemoteFile {
       headers.set('range', `bytes=${range.start}-${range.end}`)
       request.headers = headers
     }
+    let response: Promise<Response> | undefined
     try {
-      return await super.fetch(url, request)
+      deadline.signal.throwIfAborted()
+      response = super.fetch(url, request)
+      // a custom `fetch` may ignore its signal, or stall before it passes it
+      // on, as one signing its URLs can, and waiting on it alone would lose the
+      // slot this request holds
+      return await waitAsCaller(response, deadline.signal)
     } catch (e) {
+      // Only here, where the wait is known to have been given up on: an answer
+      // can win the race against an abort in the same tick, and cancelling the
+      // body it returns would read as the end of the file
+      response?.then(discardBody, () => undefined)
       throw describeFetchFailure(
         e,
         deadline,

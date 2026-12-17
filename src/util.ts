@@ -268,3 +268,28 @@ export async function bodiesInProgress(origin: string) {
     return here
   }
 }
+
+/**
+ * Await `promise`, but reject with the reader's own reason as soon as `signal`
+ * aborts: a shared request keeps going while anyone else wants it.
+ */
+export function waitAsCaller<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+) {
+  if (!signal) {
+    return promise
+  }
+  let reject: (reason: unknown) => void
+  const aborted = new Promise<never>((_resolve, rejectAborted) => {
+    reject = rejectAborted
+  })
+  const onAbort = () => {
+    reject(signal.reason)
+  }
+  // removed by reference, for the reason in extentCache's leave
+  signal.addEventListener('abort', onAbort, { once: true })
+  return Promise.race([promise, aborted]).finally(() => {
+    signal.removeEventListener('abort', onAbort)
+  })
+}

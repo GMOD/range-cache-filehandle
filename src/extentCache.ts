@@ -20,7 +20,7 @@ import {
   PIECE_SIZE,
   SWEEP_INTERVAL_MS,
 } from './constants.ts'
-import { httpOrigin, unrefIfPossible } from './util.ts'
+import { httpOrigin, unrefIfPossible, waitAsCaller } from './util.ts'
 
 /** a byte range `[start, end)` */
 interface Span {
@@ -101,6 +101,8 @@ interface FileState {
 interface Plan extends Span {
   extents: Extent[]
   pending: Pending[]
+  /** the read goes on past `end`, once the requests it waits for have landed */
+  deferred: boolean
 }
 
 /** a gap one turn will fetch, and the fetch of the reader that planned it */
@@ -1036,7 +1038,13 @@ function flush(file: FileState, turn: Turn) {
   const plans: { reader: Reader; plan: Plan }[] = []
   for (const reader of turn.readers) {
     const end = size === undefined ? reader.end : Math.min(reader.end, size)
-    const plan: Plan = { start: reader.start, end, extents: [], pending: [] }
+    const plan: Plan = {
+      start: reader.start,
+      end,
+      extents: [],
+      pending: [],
+      deferred: false,
+    }
     if (reader.start < end && !reader.signal?.aborted) {
       const found = coverage(file, reader.start, end, plannedCover)
       plan.extents = found.extents
@@ -1054,6 +1062,7 @@ function flush(file: FileState, turn: Turn) {
           found.pending.some(p => p.end === gap.start)
         ) {
           plan.end = gap.start
+          plan.deferred = true
           break
         }
         if (gap.end - gap.start < MIN_REQUEST) {
@@ -1129,7 +1138,7 @@ function planNow(
   for (const request of pending) {
     join(request, signal)
   }
-  return { start, end, extents, pending }
+  return { start, end, extents, pending, deferred: false }
 }
 
 /**
@@ -1264,7 +1273,7 @@ export async function getCachedRange(
     return startAgain()
   }
   const head = assemble(plan, bodies)
-  if (plan.end === end || head.length < plan.end - start) {
+  if (!plan.deferred || head.length < plan.end - start) {
     return head
   }
   if (file.retired) {
@@ -1282,26 +1291,4 @@ export async function getCachedRange(
   result.set(head)
   result.set(tail, head.length)
   return result
-}
-
-/**
- * Await `promise`, but reject with the reader's own reason as soon as `signal`
- * aborts: a shared request keeps going while anyone else wants it.
- */
-function waitAsCaller<T>(promise: Promise<T>, signal: AbortSignal | undefined) {
-  if (!signal) {
-    return promise
-  }
-  let reject: (reason: unknown) => void
-  const aborted = new Promise<never>((_resolve, rejectAborted) => {
-    reject = rejectAborted
-  })
-  const onAbort = () => {
-    reject(signal.reason)
-  }
-  // removed by reference, for the reason in leave
-  signal.addEventListener('abort', onAbort, { once: true })
-  return Promise.race([promise, aborted]).finally(() => {
-    signal.removeEventListener('abort', onAbort)
-  })
 }
