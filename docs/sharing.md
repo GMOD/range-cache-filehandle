@@ -15,9 +15,9 @@ it joins it rather than asking for those bytes again, whether that read planned
 in the same turn or arrives later. A **reader** is one call to `read()`, with at
 most one signal.
 
-The request holds the reference count. `Pending` holds the set of signals still
-waiting, the `AbortController` the request runs under, and a second controller
-used only to remove the listeners.
+The request holds the reference count. `Pending` holds the signals still
+waiting, each with its abort listener, and the `AbortController` the request
+runs under.
 
 The request runs under its own signal, never the first reader's. A shared
 request has to outlive any one reader giving up, and handing `fetch` the first
