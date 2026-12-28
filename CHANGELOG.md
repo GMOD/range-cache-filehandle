@@ -1,3 +1,18 @@
+## [2.1.4](https://github.com/GMOD/range-cache-filehandle/compare/v2.1.3...v2.1.4) (2026-12-28)
+
+### Chores
+
+- Generic-filehandle2 2.8.0 ([5712011](https://github.com/GMOD/range-cache-filehandle/commit/57120110e877561ae69edc0e72ae7999d3779927))
+
+### Documentation
+
+- Npm trust needs --allow-publish and npm 11.15 ([c72848d](https://github.com/GMOD/range-cache-filehandle/commit/c72848d4d5f6f8eac9fa7d768c556dd5e3ee748c))
+- Sharing.md no longer describes the controller 0b56910 removed ([e0b5e66](https://github.com/GMOD/range-cache-filehandle/commit/e0b5e662bf234dde53197a2e693579180da0942b))
+- Restructure the README and redraw its diagram one behavior per column ([ac16a82](https://github.com/GMOD/range-cache-filehandle/commit/ac16a82c9a0b58656faef83af748aaa215c554db))
+- Correct the README's retry, timeout and merging claims ([4047b25](https://github.com/GMOD/range-cache-filehandle/commit/4047b25abc47d36cbf6aabf6a104bf803d105f6b))
+- Say what RemoteFile does with a 200, and update the package description ([cdd7ec5](https://github.com/GMOD/range-cache-filehandle/commit/cdd7ec534f6d884f8004d4aa908ab1ab24b252cf))
+- Redraw the README diagram as reads and the requests they become ([e6c9f48](https://github.com/GMOD/range-cache-filehandle/commit/e6c9f48d255acd76734c7f492e6804e22169814e))
+
 ## [2.1.3](https://github.com/GMOD/range-cache-filehandle/compare/v2.1.2...v2.1.3) (2026-12-17)
 
 ### Bug Fixes

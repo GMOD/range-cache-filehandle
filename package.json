@@ -1,6 +1,6 @@
 {
   "name": "@gmod/range-cache-filehandle",
-  "version": "2.1.3",
+  "version": "2.1.4",
   "packageManager": "pnpm@11.15.1",
   "description": "A filehandle that caches the byte ranges it fetches and merges nearby reads into one request",
   "license": "MIT",
