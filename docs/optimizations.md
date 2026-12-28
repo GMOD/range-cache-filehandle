@@ -12,7 +12,7 @@ covers the constants.
 
 `@gmod/hic` measured whole chr1 at 5 kb from ENCODE's `ENCFF148QCR`, a 69 GB
 hg38 `.hic`, over the public internet in headless Chrome
-([hic docs/optimizations.md](https://github.com/GMOD/hic/blob/main/docs/optimizations.md#round-trips-not-cpu-are-the-budget)):
+([hic docs/optimizations.md](https://github.com/GMOD/hic/blob/main/docs/optimizations.md#round-trips-not-cpu-dominate-a-remote-fetch)):
 
 | filehandle                 | wall clock | HTTP requests |
 | -------------------------- | ---------: | ------------: |
