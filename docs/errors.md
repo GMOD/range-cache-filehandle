@@ -25,15 +25,17 @@ to do about it.
 - **429 or 5xx** — the server is failing or declining just now, and since
   nothing retries automatically, the caller decides whether to try again.
 - **416** — usually not an error here. Range Not Satisfiable means the range
-  starts past the end, and RFC 9110 has the server report the real length as
-  `bytes */12345`. The read returns empty, and the cache keeps that size, the
-  only useful content of the response. The size lets the cache clamp every later
-  over-read instead of having it refused again, and it is the only way `stat()`
-  can answer for an empty file, every range of which is unsatisfiable. A 416
-  with no readable length still bounds the file at the start of the range,
-  unless that is inside a file whose size is already known, which is an error. A
-  416 whose reported length puts the range _inside_ the file contradicts itself,
-  so the read fails: an empty read would pass for the end of the file.
+  starts past the end, and
+  [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.17) has
+  the server report the real length as `bytes */12345`. The read returns empty,
+  and the cache keeps that size, the only useful content of the response. The
+  size lets the cache clamp every later over-read instead of having it refused
+  again, and it is the only way `stat()` can answer for an empty file, every
+  range of which is unsatisfiable. A 416 with no readable length still bounds
+  the file at the start of the range, unless that is inside a file whose size is
+  already known, which is an error. A 416 whose reported length puts the range
+  _inside_ the file contradicts itself, so the read fails: an empty read would
+  pass for the end of the file.
 
 ## No status came back
 
@@ -111,11 +113,13 @@ total. A caller that can degrade gracefully should wrap `stat()` in a
 ## Checking a range response
 
 A size a response states clamps every later read of the URL, so a wrong one
-returns short reads with no error. The cache checks every 206 before it learns
-anything from it:
+returns short reads with no error. The cache checks every
+[206](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.3.7) before it
+learns anything from it:
 
-- The `Content-Range` describes a real range of a file that size, starting where
-  the request did.
+- The
+  [`Content-Range`](https://www.rfc-editor.org/rfc/rfc9110.html#section-14.4)
+  describes a real range of a file that size, starting where the request did.
 - The range reaches either the end asked for or the end of the file. A proxy
   capping how much of a range it serves would otherwise pass for an early EOF.
 - The body is as long as the header declares, or, with no readable header, no

@@ -89,8 +89,10 @@ window awaits a promise that has already resolved, which costs nothing.
 
 ## Concurrency
 
-`limitConcurrency` caps requests at 20 per **origin**, queueing the rest. When
-the pool was global, one file could stall the whole process. A server that
+`limitConcurrency` caps requests at 20 per **origin**, queueing the rest,
+following the usual advice of
+[a semaphore per endpoint](https://copdips.com/2023/01/python-aiohttp-rate-limit.html).
+When the pool was global, one file could stall the whole process. A server that
 answers the headers and then goes silent never settles, so its request never
 releases its slot, and 20 of those blocked every read of every other file. With
 a pool per origin, that server stalls only reads from its own host. The key is

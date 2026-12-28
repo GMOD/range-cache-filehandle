@@ -1,9 +1,4 @@
 import { RemoteFileWithRangeCache } from '../../src/RemoteFileWithRangeCache.ts'
-import {
-  CACHE_IDLE_TIMEOUT_MS,
-  CACHE_LIMIT,
-  MIN_REQUEST,
-} from '../../src/constants.ts'
 import { clearCache } from '../../src/extentCache.ts'
 
 const URL_KEY = 'https://example.com/reads.bam'
@@ -15,20 +10,62 @@ interface Range {
   end: number
 }
 
-const CACHED: Range = { start: 160 * KiB, end: 320 * KiB }
-const IN_FLIGHT: Range = { start: 448 * KiB, end: 576 * KiB }
-const READ: Range = { start: 96 * KiB, end: 704 * KiB }
-const SMALL_READ: Range = { start: 736 * KiB, end: 740 * KiB }
+interface Scenario {
+  /** lines under the column, saying what the cache did */
+  outcome: string[]
+  reads: Range[]
+  /** what an earlier read left in the cache, or has in flight */
+  held?: Range & { inFlight?: boolean }
+}
+
+const range = (start: number, length: number): Range => ({
+  start: start * KiB,
+  end: (start + length) * KiB,
+})
+
+const COLUMN = 176 * KiB
+
+// One column each, side by side in one file and more than MIN_REQUEST apart, so
+// no request spans two columns
+const SCENARIOS: Scenario[] = [
+  {
+    outcome: [
+      'Nearby reads share',
+      'one request, extended',
+      'past the last read',
+    ],
+    reads: [range(16, 20), range(48, 20), range(80, 20)],
+  },
+  {
+    outcome: ['A cached read', 'sends no request'],
+    held: range(192, 144),
+    reads: [range(228, 72)],
+  },
+  {
+    outcome: ['A partly cached read', 'requests only the', 'missing bytes'],
+    held: range(368, 72),
+    reads: [range(400, 112)],
+  },
+  {
+    outcome: [
+      'A read of bytes already',
+      'on their way waits for',
+      'that request',
+    ],
+    held: { ...range(544, 144), inFlight: true },
+    reads: [range(580, 72)],
+  },
+]
 
 /**
  * Run the reads the diagram draws, and report the range headers the cache
- * sent for them. Nothing here decides those — the picture is whatever this
- * observes.
+ * sent for them, so the drawing shows what the cache does.
  */
 async function observeReads() {
   clearCache()
   const requests: Range[] = []
-  let release: (() => void) | undefined
+  const releases: (() => void)[] = []
+  let stall = false
 
   const fetch = async (_url: string | URL | Request, init?: RequestInit) => {
     const header = new Headers(init?.headers).get('range')
@@ -39,9 +76,9 @@ async function observeReads() {
     const start = Number(match[1])
     const end = Math.min(Number(match[2]), SIZE - 1)
     requests.push({ start, end: end + 1 })
-    if (start === IN_FLIGHT.start) {
+    if (stall) {
       await new Promise<void>(resolve => {
-        release = resolve
+        releases.push(resolve)
       })
     }
     return new Response(new Uint8Array(end - start + 1), {
@@ -51,139 +88,144 @@ async function observeReads() {
   }
 
   const file = new RemoteFileWithRangeCache(URL_KEY, { fetch })
-  const read = (range: Range) => file.read(range.end - range.start, range.start)
-  await read(CACHED)
-  const other = read(IN_FLIGHT)
-  await new Promise(resolve => setTimeout(resolve, 0))
-  if (release === undefined) {
+  const read = ({ start, end }: Range) => file.read(end - start, start)
+  const turn = () => new Promise(resolve => setTimeout(resolve, 0))
+  const held = SCENARIOS.flatMap(s => s.held ?? [])
+
+  await Promise.all(held.filter(h => !h.inFlight).map(read))
+  stall = true
+  const others = held.filter(h => h.inFlight).map(read)
+  await turn()
+  if (releases.length !== others.length) {
     throw new Error('the other read was meant to still be in flight')
   }
+  stall = false
 
   const before = requests.length
-  const reads = [read(READ), read(SMALL_READ)]
-  await new Promise(resolve => setTimeout(resolve, 0))
+  const reads = SCENARIOS.flatMap(s => s.reads).map(read)
+  await turn()
   const sent = requests.slice(before)
-  release()
-  await Promise.all([...reads, other])
+  for (const release of releases) {
+    release()
+  }
+  await Promise.all([...reads, ...others])
   return sent
 }
 
-/** the parts of `range` that neither the cached extent nor the request in flight covers */
-function gapsOf(range: Range) {
-  const gaps: Range[] = []
-  let cursor = range.start
-  for (const cover of [CACHED, IN_FLIGHT]) {
-    if (cover.end <= cursor || cover.start >= range.end) {
-      continue
-    }
-    if (cover.start > cursor) {
-      gaps.push({ start: cursor, end: cover.start })
-    }
-    cursor = Math.max(cursor, cover.end)
-  }
-  if (cursor < range.end) {
-    gaps.push({ start: cursor, end: range.end })
-  }
-  return gaps
-}
+const LABELS = 132
+const WIDTH = LABELS + (COLUMN * SCENARIOS.length) / KiB + 12
+const HEIGHT = 324
+const TOP = 52
+const BAR = 30
+const READS_Y = 78
+const HELD_Y = 136
+const SENT_Y = 194
+const OUTCOME_Y = 262
 
-const MARGIN = 40
-const AXIS_START = 64 * KiB
-const AXIS_END = 832 * KiB
-const PX_PER_BYTE = 1 / KiB
-const HEIGHT = 340
+const INK = '#24292f'
+const MUTED = '#57606a'
+const BLUE = { fill: '#ddf4ff', stroke: '#0969da' }
+const YELLOW = { fill: '#fff8c5', stroke: '#9a6700' }
+const GREEN = { fill: '#dafbe1', stroke: '#1a7f37' }
 
-function bytes(n: number) {
-  return n.toLocaleString('en-US')
-}
-
-function kib(n: number) {
-  return `${Math.round(n / KiB)} KiB`
-}
+const at = (position: number) => LABELS + position / KiB
 
 export async function buildExtentsSvg() {
   const requests = await observeReads()
-  const gaps = gapsOf(READ)
-  const grown = { start: SMALL_READ.start, end: SMALL_READ.start + MIN_REQUEST }
-  const width = MARGIN * 2 + (AXIS_END - AXIS_START) * PX_PER_BYTE
-  const at = (position: number) =>
-    Math.round((MARGIN + (position - AXIS_START) * PX_PER_BYTE) * 10) / 10
+  const readCount = SCENARIOS.flatMap(s => s.reads).length
+  const headline = `${readCount} reads, ${requests.length} requests`
   const parts: string[] = []
   const add = (...lines: string[]) => parts.push(...lines)
-  const readBox = (range: Range, y: number, label: string) => {
-    const left = at(range.start)
-    const right = at(range.end)
+
+  const text = (
+    x: number,
+    y: number,
+    content: string,
+    { size = 13, fill = INK, anchor = 'start', weight = 'normal' } = {},
+  ) => {
     add(
-      `  <rect x="${left}" y="${y}" width="${right - left}" height="20" rx="4" fill="#ddf4ff" stroke="#0969da"/>`,
-      `  <text x="${(left + right) / 2}" y="${y + 14}" font-size="10" fill="#0969da" text-anchor="middle">${label}</text>`,
+      `  <text x="${x}" y="${y}" font-size="${size}" fill="${fill}" text-anchor="${anchor}" font-weight="${weight}">${content}</text>`,
     )
   }
-  const span = (
-    range: Range,
-    fill: string,
-    stroke: string,
-    label: string,
+  const bar = (
+    { start, end }: Range,
+    y: number,
+    { fill, stroke }: typeof BLUE,
+    label = '',
     dashed = false,
   ) => {
-    const left = at(range.start)
-    const right = at(range.end)
+    const width = at(end) - at(start)
     add(
-      `  <rect x="${left}" y="112" width="${right - left}" height="44" fill="${fill}" stroke="${stroke}"${dashed ? ' stroke-dasharray="4 3"' : ''}/>`,
-      `  <text x="${(left + right) / 2}" y="132" font-size="10" fill="#24292f" text-anchor="middle">${kib(range.end - range.start)}</text>`,
-      `  <text x="${(left + right) / 2}" y="146" font-size="9" fill="${stroke}" text-anchor="middle">${label}</text>`,
+      `  <rect x="${at(start)}" y="${y}" width="${width}" height="${BAR}" rx="3" fill="${fill}" stroke="${stroke}" stroke-width="1.5"${dashed ? ' stroke-dasharray="5 3"' : ''}/>`,
     )
+    if (label) {
+      text(at(start) + width / 2, y + 20, label, {
+        fill: stroke,
+        anchor: 'middle',
+      })
+    }
+  }
+  const rowLabel = (y: number, title: string, detail: string) => {
+    text(12, y + 13, title, { weight: 'bold' })
+    text(12, y + 29, detail, { size: 12, fill: MUTED })
   }
 
   add(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${HEIGHT}" viewBox="0 0 ${width} ${HEIGHT}"`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}"`,
     '     font-family="Helvetica, Arial, sans-serif" role="img"',
-    `     aria-label="Two reads in one turn: one is partly cached and partly in flight, and their ${gaps.length + 1} gaps become ${requests.length} range requests">`,
+    `     aria-label="${headline}: ${SCENARIOS.map(s => s.outcome.join(' ')).join('; ')}">`,
     '  <!-- Generated by scripts/diagrams/extents.ts — do not edit. Every request',
     '       here was observed by running the real cache. Regenerate: pnpm diagrams -->',
-    `  <rect width="${width}" height="${HEIGHT}" fill="white"/>`,
-    '  <defs>',
-    '    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">',
-    '      <path d="M 0 0 L 10 5 L 0 10 z" fill="#57606a"/>',
-    '    </marker>',
-    '  </defs>',
-    `  <text x="${MARGIN}" y="30" font-size="13" fill="#24292f">Two reads issued in one turn</text>`,
-    `  <text x="${MARGIN}" y="49" font-size="10.5" fill="#57606a">One extent is cached and another read has one in flight, so only the ${gaps.length + 1} gaps are fetched. Gaps within ${kib(MIN_REQUEST)} of each other share a request: ${requests.length} go out.</text>`,
+    `  <rect width="${WIDTH}" height="${HEIGHT}" rx="6" fill="white"/>`,
   )
-  readBox(READ, 72, `read(${bytes(READ.end - READ.start)} bytes)`)
-  readBox(SMALL_READ, 72, '')
-  add(
-    `  <text x="${at(SMALL_READ.end) + 4}" y="86" font-size="10" fill="#0969da">read(${bytes(SMALL_READ.end - SMALL_READ.start)})</text>`,
-  )
-  span(CACHED, '#fff8c5', '#9a6700', 'cached')
-  span(IN_FLIGHT, '#fff8c5', '#9a6700', 'in flight', true)
-  for (const gap of gaps) {
-    span(gap, '#f6f8fa', '#57606a', 'gap')
-  }
-  span(grown, '#f6f8fa', '#57606a', 'gap, grown')
+  text(12, 30, headline, { size: 18, weight: 'bold' })
+  text(WIDTH - 12, 30, 'position in the file →', {
+    size: 12,
+    fill: MUTED,
+    anchor: 'end',
+  })
 
-  for (const request of requests) {
-    const left = at(request.start)
-    const right = at(request.end)
-    const middle = (left + right) / 2
-    const boxWidth = Math.max(right - left, 176)
-    const boxX = Math.min(
-      Math.max(middle - boxWidth / 2, 10),
-      width - 10 - boxWidth,
-    )
+  SCENARIOS.forEach(({ outcome, reads, held }, i) => {
+    const left = i * COLUMN
+    const column = { start: left, end: left + COLUMN }
+    const middle = at(left + COLUMN / 2)
     add(
-      `  <path d="M ${left + 2} 168 v 8 h ${right - left - 4} v -8" fill="none" stroke="#57606a"/>`,
-      `  <line x1="${middle}" y1="176" x2="${middle}" y2="196" stroke="#57606a" marker-end="url(#arrow)"/>`,
-      `  <rect x="${boxX}" y="202" width="${boxWidth}" height="26" rx="4" fill="#dafbe1" stroke="#1a7f37"/>`,
-      `  <text x="${boxX + boxWidth / 2}" y="219" font-size="10" fill="#24292f" text-anchor="middle">Range: bytes=${request.start}-${request.end - 1}</text>`,
+      `  <rect x="${at(left) + 4}" y="${TOP}" width="${COLUMN / KiB - 8}" height="${HEIGHT - TOP - 12}" rx="6" fill="#f6f8fa"/>`,
     )
-  }
+    for (const read of reads) {
+      bar(read, READS_Y, BLUE, reads.length === 1 ? 'read' : '')
+    }
+    if (held) {
+      bar(
+        held,
+        HELD_Y,
+        YELLOW,
+        held.inFlight ? 'on its way' : 'cached',
+        held.inFlight,
+      )
+    }
+    const sent = requests.filter(
+      r => r.start >= column.start && r.end <= column.end,
+    )
+    for (const request of sent) {
+      bar(
+        request,
+        SENT_Y,
+        GREEN,
+        `${Math.round((request.end - request.start) / KiB)} KiB`,
+      )
+    }
+    if (sent.length === 0) {
+      text(middle, SENT_Y + 20, 'none', { fill: MUTED, anchor: 'middle' })
+    }
+    outcome.forEach((line, n) => {
+      text(middle, OUTCOME_Y + n * 17, line, { anchor: 'middle' })
+    })
+  })
 
-  add(
-    `  <text x="${MARGIN}" y="262" font-size="10.5" fill="#57606a">The small read's gap grows to ${kib(MIN_REQUEST)} and lands within ${kib(MIN_REQUEST)} of the large read's last gap, so the two share one request.</text>`,
-    `  <text x="${MARGIN}" y="282" font-size="10.5" fill="#57606a">Everything fetched stays cached, in pieces of at most 1 MiB, until ${CACHE_LIMIT / (KiB * KiB)} MiB of newer bytes push it out</text>`,
-    `  <text x="${MARGIN}" y="298" font-size="10.5" fill="#57606a">or ${CACHE_IDLE_TIMEOUT_MS / 60_000} minutes pass with nothing touching it.</text>`,
-    '</svg>',
-    '',
-  )
+  rowLabel(READS_Y, 'Your reads', 'issued together')
+  rowLabel(HELD_Y, 'The cache', 'before the reads')
+  rowLabel(SENT_Y, 'New requests', 'sent to the server')
+  add('</svg>', '')
   return parts.join('\n')
 }

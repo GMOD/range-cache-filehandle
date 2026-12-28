@@ -105,7 +105,8 @@ would never run for the reader who walked away.
 ## `RESPONSE_TIMEOUT_MS` bounds the wait for a response, not for the bytes
 
 `fetch` resolves when the response headers arrive, and the code clears the
-deadline there, before a byte of the body is read.
+deadline there, before a byte of the body is read. `fetch` itself
+[has no timeout](https://github.com/whatwg/fetch/issues/951).
 
 The distinction matters because this layer makes range requests unusually large,
 such as 6.5 MiB for a single 4 kb viewport over a 2000x BAM. A deadline over the
@@ -131,9 +132,10 @@ The code combines the deadline with the caller's signal rather than replacing
 the caller's signal. Replacing it would stop cancellation from reaching the
 socket, which loses the ~6.5 MiB per cancelled navigation that reference
 counting saves ([sharing.md](sharing.md)). `AbortSignal.any` combines the two,
-and because a signal holds its dependents weakly, a session-long signal passed
-to every read accumulates no listeners. `AbortSignal.any` needs Chrome 116,
-Firefox 124, Safari 17.4 or Node 20.3.
+and because a signal
+[holds its dependents weakly](https://dom.spec.whatwg.org/#abortsignal-dependent-signals),
+a session-long signal passed to every read accumulates no listeners.
+`AbortSignal.any` needs Chrome 116, Firefox 124, Safari 17.4 or Node 20.3.
 
 ### Requests the browser has queued
 
