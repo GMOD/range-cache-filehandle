@@ -3,7 +3,7 @@ import { clearCache } from '../../src/extentCache.ts'
 
 const URL_KEY = 'https://example.com/reads.bam'
 const KiB = 1024
-const SIZE = 1024 * KiB
+const SIZE = 2048 * KiB
 
 interface Range {
   start: number
@@ -11,8 +11,6 @@ interface Range {
 }
 
 interface Scenario {
-  /** lines under the column, saying what the cache did */
-  outcome: string[]
   reads: Range[]
   /** what an earlier read left in the cache, or has in flight */
   held?: Range & { inFlight?: boolean }
@@ -23,29 +21,15 @@ const range = (start: number, length: number): Range => ({
   end: (start + length) * KiB,
 })
 
-const COLUMN = 176 * KiB
-
-// One column each, side by side in one file and more than MIN_REQUEST apart, so
-// no request spans two columns
+// In file order and more than MIN_REQUEST apart, so no request spans two of
+// them. No range to fetch is shorter than MIN_REQUEST, so none is extended.
 const SCENARIOS: Scenario[] = [
+  { reads: [range(0, 84), range(104, 84), range(208, 84)] },
+  { held: range(356, 292), reads: [range(356, 292)] },
+  { held: range(712, 140), reads: [range(712, 292)] },
   {
-    outcome: ['Nearby reads share', 'one request that', 'also reads ahead'],
-    reads: [range(16, 20), range(48, 20), range(80, 20)],
-  },
-  {
-    outcome: ['A cached read', 'sends no request'],
-    held: range(192, 144),
-    reads: [range(228, 72)],
-  },
-  {
-    outcome: ['A partly cached read', 'requests the part', 'that is missing'],
-    held: range(368, 72),
-    reads: [range(400, 112)],
-  },
-  {
-    outcome: ['A read of bytes already', 'requested waits for', 'that request'],
-    held: { ...range(544, 144), inFlight: true },
-    reads: [range(580, 72)],
+    held: { ...range(1068, 292), inFlight: true },
+    reads: [range(1068, 292)],
   },
 ]
 
@@ -104,121 +88,98 @@ async function observeReads() {
   return sent
 }
 
-const LABELS = 132
-const WIDTH = LABELS + (COLUMN * SCENARIOS.length) / KiB + 12
-const HEIGHT = 324
-const TOP = 52
-const BAR = 30
-const READS_Y = 78
-const HELD_Y = 136
-const SENT_Y = 194
-const OUTCOME_Y = 262
+const LEFT = 130
+const WIDTH = 830
+const HEIGHT = 140
+const BAR = 28
+const READS_Y = 20
+const REQUESTS_Y = 92
 
 const INK = '#24292f'
-const MUTED = '#57606a'
-const BLUE = { fill: '#ddf4ff', stroke: '#0969da' }
-const YELLOW = { fill: '#fff8c5', stroke: '#9a6700' }
-const GREEN = { fill: '#dafbe1', stroke: '#1a7f37' }
-const AHEAD = { fill: 'white', stroke: GREEN.stroke }
+const CACHED = '#fff1a8'
+const FETCHED = '#aceebb'
 
-const at = (position: number) => LABELS + position / KiB
+const at = (position: number) => LEFT + position / KiB / 2
+
+/** the part of `a` inside `b`, or undefined when they do not overlap */
+function overlap(a: Range, b: Range): Range | undefined {
+  const start = Math.max(a.start, b.start)
+  const end = Math.min(a.end, b.end)
+  return start < end ? { start, end } : undefined
+}
 
 export async function buildExtentsSvg() {
   const requests = await observeReads()
-  const readCount = SCENARIOS.flatMap(s => s.reads).length
-  const headline = `${readCount} reads, ${requests.length} requests`
+  const reads = SCENARIOS.flatMap(s => s.reads)
   const parts: string[] = []
-  const add = (...lines: string[]) => parts.push(...lines)
 
-  const text = (
-    x: number,
-    y: number,
-    content: string,
-    { size = 13, fill = INK, anchor = 'start', weight = 'normal' } = {},
-  ) => {
-    add(
-      `  <text x="${x}" y="${y}" font-size="${size}" fill="${fill}" text-anchor="${anchor}" font-weight="${weight}">${content}</text>`,
+  const text = (x: number, y: number, content: string, attrs: string) =>
+    parts.push(
+      `  <text x="${x}" y="${y}" fill="${INK}" ${attrs}>${content}</text>`,
     )
-  }
-  const bar = (
-    { start, end }: Range,
-    y: number,
-    { fill, stroke }: typeof BLUE,
-    label = '',
-    dashed = false,
-  ) => {
-    const width = at(end) - at(start)
-    add(
-      `  <rect x="${at(start)}" y="${y}" width="${width}" height="${BAR}" rx="3" fill="${fill}" stroke="${stroke}" stroke-width="1.5"${dashed ? ' stroke-dasharray="5 3"' : ''}/>`,
+  const fill = (part: Range, y: number, color: string, label: string) => {
+    const x = at(part.start)
+    const width = at(part.end) - x
+    parts.push(
+      `  <rect x="${x}" y="${y}" width="${width}" height="${BAR}" fill="${color}"/>`,
     )
-    if (label) {
-      text(at(start) + width / 2, y + 20, label, {
-        fill: stroke,
-        anchor: 'middle',
-      })
-    }
+    text(x + width / 2, y + 19, label, 'font-size="13" text-anchor="middle"')
   }
-  const rowLabel = (y: number, title: string, detail: string) => {
-    text(12, y + 13, title, { weight: 'bold' })
-    text(12, y + 29, detail, { size: 12, fill: MUTED })
-  }
+  const outline = ({ start, end }: Range, y: number, dashed = false) =>
+    parts.push(
+      `  <rect x="${at(start)}" y="${y}" width="${at(end) - at(start)}" height="${BAR}" rx="2" fill="none" stroke="${INK}" stroke-width="1.5"${dashed ? ' stroke-dasharray="5 3"' : ''}/>`,
+    )
 
-  add(
+  parts.push(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}"`,
     '     font-family="Helvetica, Arial, sans-serif" role="img"',
-    `     aria-label="${headline}: ${SCENARIOS.map(s => s.outcome.join(' ')).join('; ')}">`,
+    `     aria-label="${reads.length} reads become ${requests.length} requests">`,
     '  <!-- Generated by scripts/diagrams/extents.ts — do not edit. Every request',
     '       here was observed by running the real cache. Regenerate: pnpm diagrams -->',
-    `  <rect width="${WIDTH}" height="${HEIGHT}" rx="6" fill="white"/>`,
+    `  <rect width="${WIDTH}" height="${HEIGHT}" fill="white"/>`,
   )
-  text(12, 30, headline, { size: 18, weight: 'bold' })
-  text(WIDTH - 12, 30, 'position in the file →', {
-    size: 12,
-    fill: MUTED,
-    anchor: 'end',
-  })
+  const heading = 'font-size="16" font-weight="bold"'
+  text(10, READS_Y + 19, `${reads.length} reads`, heading)
+  text(10, REQUESTS_Y + 19, `${requests.length} requests`, heading)
 
-  SCENARIOS.forEach(({ outcome, reads, held }, i) => {
-    const left = i * COLUMN
-    const column = { start: left, end: left + COLUMN }
-    const middle = at(left + COLUMN / 2)
-    add(
-      `  <rect x="${at(left) + 4}" y="${TOP}" width="${COLUMN / KiB - 8}" height="${HEIGHT - TOP - 12}" rx="6" fill="#f6f8fa"/>`,
-    )
-    for (const read of reads) {
-      bar(read, READS_Y, BLUE, reads.length === 1 ? 'read' : '')
-    }
-    if (held) {
-      bar(
-        held,
-        HELD_Y,
-        YELLOW,
-        held.inFlight ? 'requested' : 'cached',
-        held.inFlight,
-      )
-    }
-    const sent = requests.filter(
-      r => r.start >= column.start && r.end <= column.end,
-    )
-    const wantedEnd = Math.max(...reads.map(r => r.end))
-    for (const request of sent) {
-      const wanted = { ...request, end: Math.min(request.end, wantedEnd) }
-      bar(wanted, SENT_Y, GREEN, 'request')
-      if (request.end > wantedEnd) {
-        bar({ start: wantedEnd, end: request.end }, SENT_Y, AHEAD, 'ahead')
+  for (const { reads: scenarioReads, held } of SCENARIOS) {
+    for (const read of scenarioReads) {
+      if (held) {
+        const part = overlap(read, held)
+        if (part) {
+          fill(
+            part,
+            READS_Y,
+            held.inFlight ? 'white' : CACHED,
+            held.inFlight ? 'already being fetched' : 'cached',
+          )
+        }
       }
+      for (const request of requests) {
+        const part = overlap(read, request)
+        if (part) {
+          fill(part, READS_Y, FETCHED, held ? 'not cached' : 'read')
+          const x = (at(part.start) + at(part.end)) / 2
+          parts.push(
+            `  <path d="M ${x} ${READS_Y + BAR + 3} V ${REQUESTS_Y - 9}" stroke="${INK}" stroke-width="1.5"/>`,
+            `  <path d="M ${x - 5} ${REQUESTS_Y - 10} h 10 l -5 8 z" fill="${INK}"/>`,
+          )
+        }
+      }
+      outline(read, READS_Y, held?.inFlight)
     }
-    if (sent.length === 0) {
-      text(middle, SENT_Y + 20, 'none', { fill: MUTED, anchor: 'middle' })
-    }
-    outcome.forEach((line, n) => {
-      text(middle, OUTCOME_Y + n * 17, line, { anchor: 'middle' })
-    })
-  })
+  }
+  for (const request of requests) {
+    const sharing = reads.filter(read => overlap(read, request)).length
+    fill(
+      request,
+      REQUESTS_Y,
+      FETCHED,
+      sharing > 1 ? 'shared request' : 'request',
+    )
+    outline(request, REQUESTS_Y)
+  }
 
-  rowLabel(READS_Y, 'Your reads', 'issued together')
-  rowLabel(HELD_Y, 'Earlier reads', 'cached or requested')
-  rowLabel(SENT_Y, 'New requests', 'sent to the server')
-  add('</svg>', '')
+  parts.push('</svg>', '')
   return parts.join('\n')
 }

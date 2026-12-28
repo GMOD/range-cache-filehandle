@@ -75,16 +75,17 @@ same regions are read again.
 
 ## How reads become requests
 
-<img src="docs/img/extents.svg" alt="Six reads issued together become two requests. Nearby reads share one request that also reads ahead, a cached read sends none, a partly cached read requests the part that is missing, and a read of bytes already requested waits for that request." width="848">
+<img src="docs/img/extents.svg" alt="Six reads become two requests. Three nearby reads share one request. A cached read sends none. A partly cached read requests the part that is not cached. A read of bytes that are already being fetched sends none." width="830">
 
-A read fetches the ranges that are neither cached nor already requested.
+Each box is a range of bytes, placed by its position in the file. A read fetches
+the ranges that are neither cached nor already being fetched.
 
 - **Merging.** When reads are issued without an `await` between them, the ranges
   they need to fetch are planned together. Ranges within 64 KiB of each other
   share one request, which also re-fetches any cached bytes between them.
 - **Reading ahead.** A range shorter than 64 KiB is extended to 64 KiB, because
   a parser usually reads the next block soon. The extension stops early at bytes
-  already cached or requested, and at the end of the file.
+  already cached or being fetched, and at the end of the file.
 - **Sharing.** Reads that need the same bytes at the same time wait on one
   request.
 - **Eviction.** The cache holds up to 256 MiB. It drops the least recently used
