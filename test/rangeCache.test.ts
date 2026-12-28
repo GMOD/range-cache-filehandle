@@ -1164,13 +1164,15 @@ describe('RemoteFileWithRangeCache network-level failures', () => {
   test('the original rejection survives as the cause', async () => {
     const original = new TypeError('Load failed')
     const file = makeFile(rejectingFetch(original))
-    const error = await fetchRange(file, 0, 99).then(
+    let error = await fetchRange(file, 0, 99).then(
       () => undefined,
       (e: unknown) => e,
     )
-    expect(`${error instanceof Error ? error.cause : undefined}`).toMatch(
-      /Load failed/,
-    )
+    // RemoteFile wraps the rejection once, and this package wraps that
+    while (error instanceof Error && error.cause !== undefined) {
+      error = error.cause
+    }
+    expect(error).toBe(original)
   })
 
   test('an offline browser is told so instead of being told about CORS', async () => {

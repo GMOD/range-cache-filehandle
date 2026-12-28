@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       generic-filehandle2:
-        specifier: ^2.7.0
-        version: 2.7.0
+        specifier: ^2.8.0
+        version: 2.8.0
     devDependencies:
       '@eslint/js':
         specifier: ^10.0.1
@@ -660,8 +660,8 @@ packages:
     engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
     os: [darwin]
 
-  generic-filehandle2@2.7.0:
-    resolution: {integrity: sha512-3OIiNm2XM7CC4k6AcS6LA/EINyU2dm0Qc3Pqqs8BFRum8G6LINrS19p6Cf102o5D4BeoChms3GJ2Yk5iOUyZrA==}
+  generic-filehandle2@2.8.0:
+    resolution: {integrity: sha512-htjpJSDjTDf29IvCHWQn+EQDpaVWKZgouP83v0iLtqxp94BKzSjDZ3kvHQ8qBKgvR5sqOnQKySLhhcKsuDnnow==}
 
   get-stream@9.0.1:
     resolution: {integrity: sha512-kVCxPF3vQM/N0B1PmoqVUqgHP+EeVjmZSQn+1oCRPxd2P21P2F19lIgbR3HBosbB1PUhOAoctJnfEn2GbN2eZA==}
@@ -1732,7 +1732,7 @@ snapshots:
   fsevents@2.3.3:
     optional: true
 
-  generic-filehandle2@2.7.0: {}
+  generic-filehandle2@2.8.0: {}
 
   get-stream@9.0.1:
     dependencies:
