@@ -16,7 +16,9 @@ to do about it.
   for, so every byte would come from the wrong position, with no error until
   something like `invalid bgzf header` shows up much later. The cache needs a
   server that supports ranges, so it refuses any 200 to a range request,
-  including the `stat()` probe, before reading a byte of the body.
+  including the `stat()` probe, before reading a byte of the body. `RemoteFile`
+  first repeats the request once, bypassing the browser's HTTP cache, because a
+  browser that extends a stale cached copy of a replaced file also gets a `200`.
 
 - **401 / 403** — the file is there and the request was refused. A signed URL
   may have expired, or a bucket policy may not grant read to the page origin.
