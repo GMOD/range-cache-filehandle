@@ -29,11 +29,7 @@ const COLUMN = 176 * KiB
 // no request spans two columns
 const SCENARIOS: Scenario[] = [
   {
-    outcome: [
-      'Nearby reads share',
-      'one request, extended',
-      'past the last read',
-    ],
+    outcome: ['Nearby reads share', 'one request that', 'also reads ahead'],
     reads: [range(16, 20), range(48, 20), range(80, 20)],
   },
   {
@@ -42,16 +38,12 @@ const SCENARIOS: Scenario[] = [
     reads: [range(228, 72)],
   },
   {
-    outcome: ['A partly cached read', 'requests only the', 'missing bytes'],
+    outcome: ['A partly cached read', 'requests the part', 'that is missing'],
     held: range(368, 72),
     reads: [range(400, 112)],
   },
   {
-    outcome: [
-      'A read of bytes already',
-      'on their way waits for',
-      'that request',
-    ],
+    outcome: ['A read of bytes already', 'requested waits for', 'that request'],
     held: { ...range(544, 144), inFlight: true },
     reads: [range(580, 72)],
   },
@@ -127,6 +119,7 @@ const MUTED = '#57606a'
 const BLUE = { fill: '#ddf4ff', stroke: '#0969da' }
 const YELLOW = { fill: '#fff8c5', stroke: '#9a6700' }
 const GREEN = { fill: '#dafbe1', stroke: '#1a7f37' }
+const AHEAD = { fill: 'white', stroke: GREEN.stroke }
 
 const at = (position: number) => LABELS + position / KiB
 
@@ -200,20 +193,20 @@ export async function buildExtentsSvg() {
         held,
         HELD_Y,
         YELLOW,
-        held.inFlight ? 'on its way' : 'cached',
+        held.inFlight ? 'requested' : 'cached',
         held.inFlight,
       )
     }
     const sent = requests.filter(
       r => r.start >= column.start && r.end <= column.end,
     )
+    const wantedEnd = Math.max(...reads.map(r => r.end))
     for (const request of sent) {
-      bar(
-        request,
-        SENT_Y,
-        GREEN,
-        `${Math.round((request.end - request.start) / KiB)} KiB`,
-      )
+      const wanted = { ...request, end: Math.min(request.end, wantedEnd) }
+      bar(wanted, SENT_Y, GREEN, 'request')
+      if (request.end > wantedEnd) {
+        bar({ start: wantedEnd, end: request.end }, SENT_Y, AHEAD, 'ahead')
+      }
     }
     if (sent.length === 0) {
       text(middle, SENT_Y + 20, 'none', { fill: MUTED, anchor: 'middle' })
@@ -224,7 +217,7 @@ export async function buildExtentsSvg() {
   })
 
   rowLabel(READS_Y, 'Your reads', 'issued together')
-  rowLabel(HELD_Y, 'The cache', 'before the reads')
+  rowLabel(HELD_Y, 'Earlier reads', 'cached or requested')
   rowLabel(SENT_Y, 'New requests', 'sent to the server')
   add('</svg>', '')
   return parts.join('\n')

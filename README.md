@@ -8,9 +8,9 @@ nearby reads, so a parser's many small reads become a few HTTP requests.
 
 Parsers for indexed genomics formats such as BAM, CRAM, tabix and bigWig make
 many small reads close to each other, and each one is normally a separate
-request. `RemoteFileWithRangeCache` replaces the `RemoteFile` a parser reads
-from. It merges nearby reads into one request and keeps the bytes for the next
-query.
+request. To use the cache, pass the parser a `RemoteFileWithRangeCache` where
+you would pass a `RemoteFile` from
+[generic-filehandle2](https://github.com/GMOD/generic-filehandle2).
 
 We fetched all of chr1 from a 69 GB `.hic` file over the public internet with
 each filehandle:
@@ -31,8 +31,7 @@ npm install @gmod/range-cache-filehandle
 
 ## Usage
 
-`RemoteFileWithRangeCache` takes the same arguments as `RemoteFile` from
-[generic-filehandle2](https://github.com/GMOD/generic-filehandle2). Pass one to
+`RemoteFileWithRangeCache` takes the same arguments as `RemoteFile`. Pass one to
 a parser for the data file and another for its index:
 
 ```js
@@ -57,7 +56,7 @@ const bytes = await file.read(1000, 5000) // length, then position
 
 `CachedFilehandle` puts the same cache in front of any other filehandle. Its
 second argument is a cache key that must be different for each file, because
-handles with the same key share bytes:
+filehandles with the same key read each other's cached bytes:
 
 ```js
 import { CachedFilehandle } from '@gmod/range-cache-filehandle'
@@ -67,22 +66,30 @@ const path = '/data/file.bam'
 const file = new CachedFilehandle(new LocalFile(path), `file://${path}`)
 ```
 
-A local file has no HTTP requests to save, so the cache only helps there when
-the same regions are read again.
+Wrap a `BlobFile` the same way, with a key unique to that Blob. `LocalFile` and
+`BlobFile` come from `generic-filehandle2`, so add that package to your
+dependencies too.
+
+A local file has no HTTP requests to save, so the cache mainly helps when the
+same regions are read again.
 
 ## How reads become requests
 
-<img src="docs/img/extents.svg" alt="Six reads issued together become two requests. Nearby reads share one request, a cached read sends none, a partly cached read requests only the missing bytes, and a read whose bytes are already on their way waits for that request." width="848">
+<img src="docs/img/extents.svg" alt="Six reads issued together become two requests. Nearby reads share one request that also reads ahead, a cached read sends none, a partly cached read requests the part that is missing, and a read of bytes already requested waits for that request." width="848">
 
-- **Merging.** When reads are issued without an `await` between them, missing
-  ranges within 64 KiB of each other share one request.
-- **Reading ahead.** A missing range shorter than 64 KiB is extended to 64 KiB,
-  because a parser usually reads the next block soon.
+A read fetches the ranges that are neither cached nor already requested.
+
+- **Merging.** When reads are issued without an `await` between them, the ranges
+  they need to fetch are planned together. Ranges within 64 KiB of each other
+  share one request, which also re-fetches any cached bytes between them.
+- **Reading ahead.** A range shorter than 64 KiB is extended to 64 KiB, because
+  a parser usually reads the next block soon. The extension stops early at bytes
+  already cached or requested, and at the end of the file.
 - **Sharing.** Reads that need the same bytes at the same time wait on one
   request.
 - **Eviction.** The cache holds up to 256 MiB. It drops the least recently used
-  bytes when full, and any bytes unread for 15 minutes.
-- **Limiting.** At most 20 requests run at a time per origin, and the rest
+  bytes when full, and any bytes unread for about 15 minutes.
+- **Limiting.** At most 20 range requests run at a time per origin, and the rest
   queue.
 
 [docs/dataflow.md](docs/dataflow.md) follows one read through each step, and
@@ -94,22 +101,26 @@ the same regions are read again.
   an error, because it contains the whole file.
 - A cross-origin server must send `Access-Control-Allow-Origin`. It must also
   send `Access-Control-Expose-Headers: Content-Range`. Without that header the
-  browser hides the file size, and `stat()` throws.
+  browser hides the file size, so `stat()` throws unless an earlier read reached
+  the end of the file.
 
 ## Cache scope, errors and aborts
 
 - **All filehandles in a page share one cache.** Each worker has a separate
-  cache with a separate 256 MiB limit.
-- **The URL is the cache key.** Two handles on one URL share bytes even if their
-  headers or `fetch` differ. If a file changes in place, call
-  `clearCacheFor(url)` before reading it again.
-- **Failed requests are not retried.** The error message gives the likely cause,
-  such as CORS, mixed content or missing range support.
-- **A request fails if the server sends no response for 30 seconds.** A download
-  that has started can take any length of time.
-- **A shared request is cancelled once all of its readers abort.** To make a
-  read cancellable, pass an `AbortSignal` as `opts.signal`. One reader without a
-  signal keeps the request running.
+  cache with separate limits, so call `setCacheLimit` in each worker.
+- **The URL is the cache key.** Two filehandles on one URL share cached bytes
+  even if you gave them different headers or `fetch` functions. If a file
+  changes in place, call `clearCacheFor(url)` before reading it again.
+- **The cache does not retry failed requests.** `RemoteFile` repeats a request
+  once, bypassing the browser's HTTP cache, after a `Failed to fetch` error or a
+  `200` to a range request. Errors from range reads suggest what to check for
+  common failures, such as CORS or missing range support.
+- **A request fails after 30 seconds without a response.** The limit extends to
+  at most 5.5 minutes while six or more downloads from the same origin are in
+  progress. A download that has started can take any length of time.
+- **A shared request is cancelled once every read waiting on it aborts.** To
+  make a read cancellable, pass an `AbortSignal` as `opts.signal`. One read
+  without a signal keeps the request running.
 - **`readFile()` skips the cache.** The caller receives the whole file, so
   caching it would double the peak memory.
 
@@ -148,10 +159,12 @@ The parsers also cache what they parse, in memory separate from this cache:
   exact bytes rather than whole 256 KiB chunks.
 - `CHUNK_SIZE` and `MAX_CACHE_ENTRIES` are gone; `MIN_REQUEST`, `PIECE_SIZE` and
   `CACHE_LIMIT` replace them.
-- A `200` to a range request is an error even when the request started at byte
-  0, and a 416 with no readable length bounds the file at the start of its
-  range. Both assume a server that supports ranges.
-- `CachedFilehandle` refuses an inner handle that caches under the same key.
+- A `200` to a range request is an error even when the request started at
+  byte 0. A 416 with no readable length means the file ends at or before the
+  start of the requested range, and later reads stop there. These two changes
+  assume a server that supports ranges.
+- The `CachedFilehandle` constructor throws if the wrapped filehandle already
+  caches under the key you pass.
 - A request goes out one microtask after the read that needs it.
 
 ## Background
